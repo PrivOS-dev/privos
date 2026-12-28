@@ -41,5 +41,5 @@ ShellRoot {
     DisplayOverlay {}
     MonitorKeeper {}
     Idle {}
-    Component.onCompleted: { NightLight.start(); Graphics.start(); Spoof.start(); AppUpdates.start(); }
+    Component.onCompleted: { NightLight.start(); Graphics.start(); Spoof.start(); AppUpdates.start(); MemoryNotice.start(); }
 }

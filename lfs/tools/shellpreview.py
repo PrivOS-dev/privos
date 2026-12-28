@@ -23,7 +23,7 @@ Scenarios (what the fake gateway handler answers and which kind of session it is
   settings[-PAGE][-gateway]   the Settings window, e.g. settings-display (two screens), settings-display1 (one screen), settings-input,
                     settings-network-gateway, settings-power-laptop, settings-network-wifi (the Wi-Fi card; -ask: a password is asked for,
                   -off: Wi-Fi switched off, -many: a long list), settings-network-wifi-guest (the Private session), settings-vpn (nothing set up; -on, -off, -silent: the
-                    server does not answer, -places: with Mullvad's list, -on-hop: two servers in a row, -on-places-choose: somebody is choosing, -on-ask: asks for root's password, -behind: a gateway VM, -guest),
+                    server does not answer, -places: with Mullvad's list, -on-hop: two servers in a row, -on-chain: seven, -daita: with DAITA, -on-places-choose: somebody is choosing, -on-ask: asks for root's password, -behind: a gateway VM, -guest),
                     settings-apps (Tor, the VPN or nothing, app by app; -novpn: no VPN is on, -ask: asks for root's password, -guest), settings-watch (the net watcher; -behind, -guest), settings-privacy-pin (the app lock
                     with a PIN and two apps), settings-updates (never looked; -new, -get, -part, -ready, -installed, -newest, -nokey, -guest); PAGE = display power appearance input notify privacy network language system shortcuts
                     any of them with "-end": scrolled to the end of the page; settings-display-night: with the night light;
@@ -193,17 +193,23 @@ if 'guest' in sc:
     out({'ok': False, 'error': 'no-service'})
 now = int(time.time())
 if op == 'places':
-    if '--cached' in sys.argv and '-places' not in sc and '-hop' not in sc:
+    if '--cached' in sys.argv and not any(k in sc for k in ('-places', '-hop', '-chain')):
         out({'ok': False, 'error': 'no-net'})
     towns = (('Austria', 'Vienna', 6, 'at-vie'), ('Finland', 'Helsinki', 9, 'fi-hel'), ('Sweden', 'Gothenburg', 12, 'se-got'), ('Sweden', 'Malmö', 20, 'se-mma'), ('Switzerland', 'Zurich', 14, 'ch-zrh'))
     out({'ok': True, 'places': [{'country': c, 'city': t, 'servers': n} for c, t, n, _ in towns], 'ports': [[53, 53], [123, 123], [4000, 33433], [33565, 51820], [52001, 60000]],
-         'servers': [{'name': '%s-wg-%03d' % (s, i + 1), 'country': c, 'city': t, 'own': s[:2] in ('se', 'fi') and i % 3 > 0, 'hop': True} for c, t, n, s in towns for i in range(n)]})
+         'servers': [{'name': '%s-wg-%03d' % (s, i + 1), 'country': c, 'city': t, 'own': s[:2] in ('se', 'fi') and i % 3 > 0, 'daita': s in ('se-got', 'ch-zrh') and i < 4} for c, t, n, s in towns for i in range(n)]})
 if op == 'status':
     on, there = '-on' in sc or '-silent' in sc, '-on' in sc or '-silent' in sc or '-off' in sc
-    out({'ok': True, 'mode': 'gateway' if '-behind' in sc else 'standalone', 'set': there, 'on': on, 'now': now, 'name': 'se-mma-wg-001' if there else '', 'place': 'Malmö, Sweden' if there else '',
-         'endpoint': '192.0.2.1' if there else '', 'port': (3104 if '-hop' in sc else 51820) if there else 0, 'address': '10.0.0.2' if there else '', 'tunnel': on,
-         'dns': ('100.64.0.7' if '-hop' in sc else '10.64.0.1') if there else '', 'entry': 'ch-zrh-wg-003' if '-hop' in sc else '', 'entry_place': 'Zurich, Switzerland' if '-hop' in sc else '', 'until': '2027-01-26' if there else '',
-         'handshake': now - (900 if '-silent' in sc else 41) if on else 0, 'rx': 48200000 if on else 0, 'tx': 6100000 if on else 0})
+    way = [('se-mma-wg-001', 'Malmö, Sweden')] if there else [('', '')]              # -hop: two servers, -chain: seven, the third one is silent (-silent); -daita
+    if '-hop' in sc: way.insert(0, ('ch-zrh-wg-003', 'Zurich, Switzerland'))
+    if '-chain' in sc: way[:0] = [('ch-zrh-wg-003', 'Zurich, Switzerland'), ('at-vie-wg-002', 'Vienna, Austria'), ('fi-hel-wg-004', 'Helsinki, Finland'), ('se-got-wg-002', 'Gothenburg, Sweden'), ('at-vie-wg-005', 'Vienna, Austria'), ('ch-zrh-wg-008', 'Zurich, Switzerland')]
+    n = (len(way) + 1) // 2
+    tunnels = [now - (9 + 7 * i if not '-silent' in sc or i == 0 and n > 1 else 900) for i in range(n)] if on else []
+    out({'ok': True, 'mode': 'gateway' if '-behind' in sc else 'standalone', 'set': there, 'on': on, 'now': now, 'name': way[-1][0], 'place': way[-1][1], 'hops': [{'name': a, 'place': p, 'tunnel': i // 2} for i, (a, p) in enumerate(way[:-1])],
+         'endpoint': '192.0.2.1' if there else '', 'port': 51820 if there else 0, 'chosen_port': 0, 'daita': ('on' if on else 'off') if '-daita' in sc else '', 'extra': 21700000 if on and '-daita' in sc else 0,
+         'tunnels': tunnels, 'address': '10.0.0.2' if there else '', 'tunnel': on,
+         'dns': ('100.64.0.7' if '-hop' in sc else '10.64.0.1') if there else '', 'until': '2027-01-26' if there else '',
+         'handshake': tunnels[-1] if on else 0, 'rx': 48200000 if on else 0, 'tx': 6100000 if on else 0})
 for l in sys.stdin: pass
 out({'ok': False, 'error': 'bad-password'})
 '''
@@ -730,7 +736,8 @@ def prepare(root, sc, size):
     if sc.startswith('settings-vpn-places'):
         patch('SetVpn.qml', [('Binding { target: Vpn; property: "wanted"; value: Session.settingsOpen }', 'Binding { target: Vpn; property: "wanted"; value: Session.settingsOpen }\n    Component.onCompleted: Vpn.loadPlaces()')])
     if '-choose' in sc and sc.startswith('settings-vpn'):              # somebody is choosing: a place, a port of their own, two lists
-        patch('SetVpn.qml', [('property var wish: null', "property var wish: ({ place: 'Sweden', server: '', own: true, two: false, entry: '', port: 443, block: ['ads'] })"), ('property bool otherPort: false', 'property bool otherPort: true')])
+        patch('SetVpn.qml', [('property var wish: null', "property var wish: ({ way: [{ place: 'Zurich, Switzerland', server: '', now: '' }, { place: '', server: '', now: '' }, { place: 'Sweden', server: 'se-got-wg-002', now: '' }],"
+                                                         " own: false, daita: true, port: 443, block: ['ads'] })"), ('property bool otherPort: false', 'property bool otherPort: true')])
     if sc.startswith('settings-vpn-ask'):
         patch('SetVpn.qml', [('property string pending: ""', 'property string pending: "off"')])
     patch('Wifi.qml', [('readonly property string client: "/usr/bin/privos-wifi"', 'readonly property string client: "%s"' % wifi),

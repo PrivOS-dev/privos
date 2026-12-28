@@ -94,8 +94,17 @@ previous | stop`.
 *Settings > Displays > Night light* makes the colours warmer: always, or in the evening between two times that you choose. They change slowly, within half an hour. Screenshots
 keep their real colours. PrivOS does not ask where you are to find out when the sun sets.
 
+## When the memory is full
+
+Without help, a Linux computer whose memory is full stands still for minutes. A small service (`privos-memguard`) prevents that: when there is next to nothing left, it ends the
+program that needs the most, and the desktop says which one. In a browser that is usually one tab, not the browser. The desktop itself and everything else go on. What was not saved
+in that program is lost, as in a crash.
+
+The service sleeps until the kernel says that programs wait for memory. It has no network and writes no list: its note is there for a minute, and only you can read it.
+`/usr/lib/privos/privos-memguard --look` says what it sees now. To do without it: create the empty file `/etc/privos/no-memguard` as root and restart.
+
 ## What was tested
 
 In virtual machines, with real key presses and a real mouse: `lfs/tools/appnettest.py` (the way out of every app, looked at from the wire; the net watcher), `extrastest.py` (app
-lock, screenshots, music, night light), `keeptest.py` (typing a login into a real window, reading a QR code from the screen), `vpntest.py`. Not tested: a real website login with a 2FA code, a
+lock, screenshots, music, night light), `keeptest.py` (typing a login into a real window, reading a QR code from the screen), `vpntest.py`, `memtest.py` (full memory). Not tested: a real website login with a 2FA code, a
 real Mullvad account, and the colours of a real screen.

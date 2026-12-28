@@ -159,7 +159,7 @@ only because the browser is linked against them (`lfs/stage3/G-*.sh`).
 | ell (library of iwd) | 0.83 | LGPL-2.1-or-later |  |
 | CMake | 4.5.1 | BSD-3-Clause |  |
 | Rust (compiler, build only) | 1.100.1 | MIT OR Apache-2.0 | build only |
-| rust-bindgen | 0.73.2 | BSD-3-Clause; its 48 crates (sources/crates-bindgen): MIT, Apache-2.0, ISC or Unlicense, some with Unicode-3.0 | build only |
+| rust-bindgen | 0.73.2 | BSD-3-Clause; its 48 crates (sources/crates-bindgen.tar): MIT, Apache-2.0, ISC or Unlicense, some with Unicode-3.0 | build only |
 | cbindgen (the finished program of the project) | 0.29.4 | MPL-2.0 | build only |
 | SPIRV-Headers | 1.4.370.0 | MIT | build only |
 | SPIRV-Tools | 1.4.370.0 | Apache-2.0 | build only |
@@ -221,7 +221,7 @@ only because the browser is linked against them (`lfs/stage3/G-*.sh`).
 | libXcomposite | 0.4.7 | MIT-style |  |
 | libXdamage | 1.1.7 | MIT-style |  |
 | libXinerama | 1.1.6 | MIT-style |  |
-| Mesa | 26.3.1 | MIT (and others, see the source); its NVIDIA driver uses six Rust crates (sources/crates-mesa): MIT OR Apache-2.0 |  |
+| Mesa | 26.3.1 | MIT (and others, see the source); its NVIDIA driver uses six Rust crates (sources/crates-mesa.tar): MIT OR Apache-2.0 |  |
 | LLVM (for the software renderer) | 23.1.5 | Apache-2.0 WITH LLVM-exception |  |
 | Hyprland | 0.57.2 | BSD-3-Clause |  |
 | aquamarine | 0.16.0 | BSD-3-Clause |  |
@@ -270,6 +270,7 @@ only because the browser is linked against them (`lfs/stage3/G-*.sh`).
 | ALSA topology configuration | 1.2.5.1 | BSD-3-Clause |  |
 | PipeWire | 1.6.12 | MIT |  |
 | WirePlumber | 0.5.21 | MIT |  |
+| GotaTun (WireGuard with DAITA) | 0.11.0 | MPL-2.0; it uses 123 other Rust crates (sources/crates-gotatun.tar): nearly all MIT OR Apache-2.0 or MIT, some BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0 or CC0-1.0, one WTFPL (tun). Their texts: /usr/share/licenses/gotatun |  |
 | cryptsetup | 2.8.9 | GPL-2.0-or-later WITH cryptsetup-OpenSSL-exception (library: LGPL-2.1-or-later) |  |
 | popt | 1.19 | MIT |  |
 | json-c | 0.19 | MIT |  |

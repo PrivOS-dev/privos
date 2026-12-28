@@ -11,25 +11,52 @@ ColumnLayout {
     property string file: Vpn.files.length > 0 ? Vpn.files[0] : ""
     readonly property bool usable: Vpn.access && Vpn.mode !== "gateway"
 
-    // ---- Mullvad's servers: what is set (as far as it can be seen in the settings of the VPN, the rest is remembered), and what is chosen here for the next "Apply"
-    readonly property var kept: Prefs.get("mullvad", {})
-    readonly property var base: ({ place: kept.place ?? "", server: kept.server ?? "", own: kept.own === true, two: Vpn.mullvad && Vpn.entry !== "", entry: kept.entry ?? "",
-                                   port: Vpn.mullvad && Vpn.entry === "" && Vpn.port !== 51820 ? Vpn.port : 0, block: Vpn.mullvad ? Vpn.blocks : [] })
+    // ---- Mullvad's servers: what is set (the places as they were chosen are remembered, the rest can be seen in the settings of the VPN), and what is chosen
+    // here for the next "Apply". way: the servers in their order, [{ place, server: "" = any there, now: the server that is there at the moment }]
+    readonly property int most: w.daita || w.port > 0 ? 15 : 16             // 8 tunnels with two servers in each (vpn-net says why); with these two the first server has one for itself
+    readonly property var kept: {
+        const k = Prefs.get("mullvad", {});
+        return k.way ? k : { way: (k.two ? [{ place: k.entry ?? "", server: "" }] : []).concat([{ place: k.place ?? "", server: k.server ?? "" }]), own: k.own === true };       // (as it was remembered before)
+    }
+    readonly property var base: {
+        const now = Vpn.mullvad ? Vpn.route : [];
+        const same = now.length === 0 || kept.way.length === now.length && now.every((r, i) => ["", r.place, r.place.slice(r.place.indexOf(", ") + 2)].indexOf(kept.way[i].place) >= 0);
+        return { way: (same ? kept.way : now.map(r => ({ place: r.place, server: "" }))).map((h, i) => ({ place: h.place, server: h.server, now: i < now.length ? now[i].name : "" })),
+                 own: kept.own === true, daita: Vpn.mullvad && Vpn.daita !== "", port: Vpn.mullvad ? Vpn.chosenPort : 0, block: Vpn.mullvad ? Vpn.blocks : [] };
+    }
     property var wish: null
     readonly property var w: wish ?? base
     readonly property bool changed: wish !== null && JSON.stringify(wish) !== JSON.stringify(base)
     property bool otherPort: false          // a port of one's own is typed in
-    readonly property bool portBad: otherPort && !w.two && !(w.port > 0 && (Vpn.ports.length === 0 || Vpn.ports.some(r => w.port >= r[0] && w.port <= r[1])))
-    function want(change) { wish = Object.assign({}, w, change); }
-    function args(keep) {
-        return [w.server !== "" ? w.server : w.place !== "" ? w.place : "any", "--entry", w.two ? (w.entry !== "" ? w.entry : "any") : "no", "--port", w.port > 0 && !w.two ? String(w.port) : "auto",
-                "--block", w.block.length > 0 ? w.block.join(",") : "none"].concat(w.own ? ["--own"] : [], keep ? ["--keep"] : []);
-    }
+    readonly property bool portBad: otherPort && !(w.port > 0 && (Vpn.ports.length === 0 || Vpn.ports.some(r => w.port >= r[0] && w.port <= r[1])))
     Connections { target: Vpn; function onApplied() { page.wish = null; page.otherPort = false; } }
 
-    function placeList(own) {
+    readonly property bool knowsDaita: Vpn.servers.some(s => s.daita)        // (only the list of Mullvad's website says which ones have it)
+    function allowed(s, i, w) { return (s.own || !w.own) && (s.daita || i > 0 || !w.daita || !knowsDaita); }
+    function within(s, place) { return place === "" || place === s.country || place === s.city + ", " + s.country; }
+    // a change; a place or a server that does not fit to it (it is rented, or has no DAITA) goes back to "any"
+    function want(change) {
+        const n = Object.assign({}, w, change);
+        if (Vpn.servers.length > 0)
+            n.way = n.way.map((h, i) => {
+                const there = Vpn.servers.filter(s => allowed(s, i, n) && within(s, h.place));
+                return there.length === 0 ? { place: "", server: "", now: h.now } : h.server !== "" && !there.some(s => s.name === h.server) ? { place: h.place, server: "", now: h.now } : h;
+            });
+        wish = n;
+    }
+    function wantHop(i, change) { want({ way: w.way.map((h, j) => j === i ? Object.assign({ now: h.now }, change) : h) }); }
+    function add() { want({ way: w.way.concat([{ place: "", server: "", now: "" }]) }); }
+    function remove(i) { want({ way: w.way.filter((h, j) => j !== i) }); }
+    function up(i) { const way = w.way.slice(); way.splice(i - 1, 2, way[i], way[i - 1]); want({ way: way }); }
+    function args(keep) {
+        return w.way.map(h => h.server !== "" ? h.server : h.place !== "" ? h.place : "any").concat(["--port", w.port > 0 ? String(w.port) : "auto", "--daita", w.daita ? "on" : "off",
+                "--block", w.block.length > 0 ? w.block.join(",") : "none"], w.own ? ["--own"] : [], keep ? ["--now", w.way.map(h => h.now !== "" ? h.now : "-").join(",")] : []);
+    }
+    function remember() { return { way: w.way.map(h => ({ place: h.place, server: h.server })), own: w.own }; }
+
+    function placeList(i) {
         const have = {}, out = [{ value: "", label: I18n.tr("Any place") }];
-        for (const s of Vpn.servers) if (s.own || !own) have[s.country + "/" + s.city] = have[s.country + "/"] = true;
+        for (const s of Vpn.servers) if (allowed(s, i, w)) have[s.country + "/" + s.city] = have[s.country + "/"] = true;
         let last = "";
         for (const p of Vpn.places) {
             if (!have[p.country + "/" + p.city]) continue;
@@ -39,8 +66,11 @@ ColumnLayout {
         }
         return out;
     }
-    readonly property var serverList: [{ value: "", label: I18n.tr("Any server there") }].concat(Vpn.servers.filter(s => (s.own || !w.own) && (s.hop || !w.two)
-        && (w.place === s.country || w.place === s.city + ", " + s.country)).map(s => ({ value: s.name, label: s.name + (s.own ? "" : "  (" + I18n.tr("rented") + ")") })))
+    function serverList(i) {
+        const place = w.way[i]?.place ?? "";
+        return [{ value: "", label: I18n.tr("Any server there") }].concat(Vpn.servers.filter(s => allowed(s, i, w) && within(s, place) && !w.way.some((h, j) => j !== i && h.server === s.name))
+            .map(s => ({ value: s.name, label: s.name + (s.own ? "" : "  (" + I18n.tr("rented") + ")") })));
+    }
 
     // the page asks how the tunnel is doing only while it is open
     Binding { target: Vpn; property: "wanted"; value: Session.settingsOpen }
@@ -64,17 +94,43 @@ ColumnLayout {
                 onToggled: value => { page.pending = value ? "on" : "off"; ask.grab(); }
             }
         }
-        SetRow {
-            visible: page.usable && Vpn.set && Vpn.entry !== ""
-            title: I18n.tr("First server")
-            hint: Vpn.entryPlace
-            T { text: Vpn.entry; color: Theme.sub }
+        Flow {                              // the way: this computer, every server, Tor
+            visible: page.usable && Vpn.set
+            Layout.fillWidth: true
+            spacing: 6
+            Repeater {
+                model: [{ top: I18n.tr("This computer"), sub: "", tunnel: -1 }].concat(Vpn.route.map(r => ({ top: r.place !== "" ? r.place.split(", ")[0] : r.name, sub: r.place !== "" ? r.name : "", tunnel: r.tunnel })),
+                                                                                         [{ top: "Tor", sub: "", tunnel: -1 }])
+                Row {
+                    id: stop
+                    required property var modelData
+                    required property int index
+                    spacing: 6
+                    T { visible: stop.index > 0; height: 40; text: "→"; color: Theme.dim }
+                    Rectangle {
+                        width: names.implicitWidth + 20
+                        height: 40
+                        radius: Theme.radius
+                        color: Theme.bg
+                        border { width: 1; color: stop.modelData.tunnel < 0 || !Vpn.on ? Theme.edge : Vpn.answers(stop.modelData.tunnel) ? Theme.green : Theme.amber }
+                        Column {
+                            id: names
+                            anchors.centerIn: parent
+                            T { anchors.horizontalCenter: parent.horizontalCenter; text: stop.modelData.top; font.pixelSize: 12; color: stop.modelData.tunnel < 0 ? Theme.sub : Theme.text }
+                            T { anchors.horizontalCenter: parent.horizontalCenter; visible: text !== ""; text: stop.modelData.sub; font.pixelSize: 10; color: Theme.dim }
+                        }
+                    }
+                }
+            }
         }
         SetRow {
-            visible: page.usable && Vpn.set
-            title: Vpn.entry !== "" ? I18n.tr("Second server") : I18n.tr("Server")
-            hint: Vpn.place
-            T { text: Vpn.name; color: Vpn.alive ? Theme.green : Vpn.on ? Theme.amber : Theme.sub }
+            visible: page.usable && Vpn.on && Vpn.daita !== ""
+            title: "DAITA"
+            hint: Vpn.daita === "on" ? I18n.tr("Every packet to the first server has the same size, and there are dummies between them.") : ""
+            T {
+                text: Vpn.daita === "on" ? I18n.tr("%1 MB more").arg((Vpn.extra / 1e6).toFixed(1)) : Vpn.daita === "refused" || Vpn.daita === "broken" ? I18n.tr("does not work") : I18n.tr("waits for the server")
+                color: Vpn.daita === "on" ? Theme.sub : Theme.amber
+            }
         }
         SetRow {
             visible: page.usable && Vpn.mullvad && Vpn.until !== ""
@@ -125,53 +181,64 @@ ColumnLayout {
         visible: page.usable
         title: "Mullvad"
         SetRow {
-            title: page.w.two ? I18n.tr("Place of the second server") : I18n.tr("Place")
-            hint: Vpn.places.length === 0 ? I18n.tr("The list comes from Mullvad, through Tor.") : ""
+            title: I18n.tr("Servers, one behind the other")
+            hint: page.w.way.length < 2 ? I18n.tr("Your data takes this way. With several servers (multihop), none of them sees both your address and where it goes. Each one makes it slower.")
+                  : I18n.tr("The first one sees your address, but not where it goes. From outside only the last one can be seen. Each one makes it slower.")
             GwButton { visible: Vpn.places.length === 0; label: Vpn.loading ? I18n.tr("Loading ...") : I18n.tr("Load the list"); tint: Theme.accent; onClicked: Vpn.loadPlaces() }
-            SetDropdown {
-                visible: Vpn.places.length > 0
-                options: page.placeList(page.w.own)
-                current: page.w.place
-                placeholder: page.w.place
-                minWidth: 240
-                onPicked: value => page.want({ place: value, server: "" })
+        }
+        Repeater {
+            model: page.w.way.length        // (a number: a row stays as it is, with its list open, when something in it changes)
+            RowLayout {
+                id: hop
+                required property int index
+                readonly property var h: page.w.way[index] ?? ({ place: "", server: "", now: "" })
+                Layout.fillWidth: true
+                spacing: 8
+                T { Layout.alignment: Qt.AlignTop; Layout.preferredWidth: 20; Layout.preferredHeight: 30; text: hop.index + 1; color: Theme.sub }
+                SetDropdown {
+                    Layout.alignment: Qt.AlignTop
+                    options: page.placeList(hop.index)
+                    current: hop.h.place
+                    placeholder: hop.h.place
+                    minWidth: 210
+                    onPicked: value => page.wantHop(hop.index, { place: value, server: "", now: "" })
+                }
+                SetDropdown {
+                    Layout.alignment: Qt.AlignTop
+                    visible: hop.h.place !== "" || hop.h.server !== ""
+                    options: page.serverList(hop.index)
+                    current: hop.h.server
+                    placeholder: hop.h.server
+                    minWidth: 230
+                    onPicked: value => page.wantHop(hop.index, { place: hop.h.place, server: value })
+                }
+                Item { Layout.fillWidth: true }
+                GwButton { Layout.alignment: Qt.AlignTop; visible: hop.index > 0; label: "↑"; tint: Theme.accent; onClicked: page.up(hop.index) }
+                GwButton { Layout.alignment: Qt.AlignTop; visible: page.w.way.length > 1; label: "×"; tint: Theme.amber; onClicked: page.remove(hop.index) }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            GwButton { visible: page.w.way.length < page.most; label: "+ " + I18n.tr("Another server behind it"); tint: Theme.accent; onClicked: page.add() }
+            Note {
+                visible: page.w.way.length > 2
+                text: page.w.way.length >= page.most ? I18n.tr("More do not fit behind each other.")
+                      : I18n.tr("All of them belong to one company: more than two help against somebody who watches single servers, not against Mullvad itself.")
             }
         }
         SetRow {
-            visible: Vpn.places.length > 0 && page.w.place !== ""
-            title: I18n.tr("Server")
-            SetDropdown {
-                options: page.serverList
-                current: page.w.server
-                placeholder: page.w.server
-                minWidth: 240
-                onPicked: value => page.want({ server: value })
-            }
+            title: "DAITA"
+            hint: I18n.tr("Every packet to the first server gets the same size, and there are dummies between them: nobody on the line can tell from the pattern what you do. Needs more data, and only some servers have it.")
+            SetSwitch { checked: page.w.daita; onToggled: value => page.want({ daita: value }) }
         }
         SetRow {
             title: I18n.tr("Only servers that belong to Mullvad")
             hint: I18n.tr("The others are rented.")
-            SetSwitch { checked: page.w.own; onToggled: value => page.want({ own: value, server: "" }) }
+            SetSwitch { checked: page.w.own; onToggled: value => page.want({ own: value }) }
         }
         SetRow {
-            title: I18n.tr("Two servers in a row (multihop)")
-            hint: I18n.tr("The first one sees your address and not where it goes, the second one sees where it goes and not your address. A little slower.")
-            SetSwitch { checked: page.w.two; onToggled: value => page.want({ two: value }) }
-        }
-        SetRow {
-            visible: page.w.two && Vpn.places.length > 0
-            title: I18n.tr("Place of the first server")
-            SetDropdown {
-                options: page.placeList(page.w.own)
-                current: page.w.entry
-                placeholder: page.w.entry
-                minWidth: 240
-                onPicked: value => page.want({ entry: value })
-            }
-        }
-        SetRow {
-            visible: !page.w.two
-            title: I18n.tr("Port")
+            title: page.w.way.length > 1 ? I18n.tr("Port of the first server") : I18n.tr("Port")
             hint: page.otherPort && Vpn.ports.length > 0 ? I18n.tr("Mullvad has %1.").replace("%1", Vpn.ports.map(r => r[0] === r[1] ? r[0] : r[0] + "-" + r[1]).join(", "))
                   : I18n.tr("If a network blocks the VPN, 53 or 123 often work.")
             GwField {
@@ -231,17 +298,17 @@ ColumnLayout {
             visible: !Vpn.mullvad
             ready: account.text !== "" && !Vpn.busy && !page.portBad
             label: I18n.tr("Set up")
-            onDone: password => { Vpn.run("mullvad", page.args(false), [account.text, password], page.w); account.text = ""; }
+            onDone: password => { Vpn.run("mullvad", page.args(false), [account.text, password], page.remember()); account.text = ""; }
         }
         RootPassword {
             visible: Vpn.mullvad
             ready: !Vpn.busy && !page.portBad
-            label: page.changed || page.w.server !== "" ? I18n.tr("Apply") : I18n.tr("Another server")
-            onDone: password => Vpn.run("server", page.args(page.changed), [password], page.w)
+            label: page.changed || page.w.way.every(h => h.server !== "") ? I18n.tr("Apply") : page.w.way.length > 1 ? I18n.tr("Other servers") : I18n.tr("Another server")
+            onDone: password => Vpn.run("server", page.args(page.changed), [password], page.remember())
         }
         Note {
             text: Vpn.mullvad ? page.changed ? I18n.tr("root's password applies what is chosen here. The key of this computer stays the same.")
-                                             : I18n.tr("Another server in the place you choose. The key of this computer stays the same.")
+                                             : I18n.tr("Another server in every place that is chosen here. The key of this computer stays the same.")
                   : I18n.tr("You need an account with time on it. Its number is used once, to register a new key for this computer, and is not stored. Mullvad is asked through Tor: Tor has to be connected, and Mullvad does not see your address until the VPN is on.")
         }
     }

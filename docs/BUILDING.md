@@ -32,7 +32,7 @@ cd lfs
 ./stage3.sh H               # Flatpak: libostree, bubblewrap, xdg-dbus-proxy, flatpak (needs gdk-pixbuf from group G, so G comes first)
 ./stage3.sh I               # the pixel font of the desktop
 ./stage3.sh J               # the graphics drivers: Mesa again, with what its drivers need to be built (clang, SPIR-V tools, the Vulkan loader)
-./stage3.sh K               # xdg-desktop-portal (files and links for apps in a sandbox), quirc (reads QR codes)
+./stage3.sh K               # xdg-desktop-portal (files and links for apps in a sandbox), quirc (reads QR codes), GotaTun (the VPN with DAITA)
 
 ./stage2.sh kernel          # the hardened kernel, with one patch: stage2/kernel-spoof.patch (about 25 minutes; a full rebuild every time)
 python3 -I tools/pick-firmware.py rootfs \
@@ -49,7 +49,8 @@ IMG=privos-new.img STAGE=stage ./mkimage.sh 5G     # a bootable hybrid image (BI
 Each `stage3.sh` set is resumable and can be repeated. The sources of stages A to K are listed with their addresses in
 `lfs/stage3/` (`wget-list-A`, `fetch-B.sh`, `F-sources.txt`, `G-sources.txt` with `fetch-G.sh`, `fetch-H.py`, `fetch-IJK.sh`, ...). The files
 `*-sources.sha256` there pin the checksums from stage F on; they were recorded when the files were first downloaded (trust on
-first use; the small Rust pieces of stage J against the lists of the projects that use them). **The GPG signatures of the downloads are not verified yet** - if that matters to you, verify the archives against the
+first use; the small Rust pieces of the stages J and K against the lists of the projects that use them). A release has all of them
+in `sources/`: put them into `lfs/rootfs/sources/` instead of downloading, and unpack its `crates-*.tar` there. **The GPG signatures of the downloads are not verified yet** - if that matters to you, verify the archives against the
 projects' signatures before building. Stage G checks what exists: the GNOME tarballs and PulseAudio against the `.sha256sum` next to them (same server: transfer
 integrity only), the browser against the SHA-256 that GitHub's release API shows (**Zen publishes no signature and no build attestation, so who built
 it is not verified**), and every file against the pin. The signature file of libsndfile is stored but not checked (its key was not fetched).
@@ -117,10 +118,12 @@ Run a single test by hand on a disposable copy (`cp --reflink=always`):
 | `spooftest.py` | the Hardware Spoof: `--host` the list of parts and the root side; in a VM what `/proc`, `/sys`, the processor itself and the drivers say with it, and that a wrong setting stops nothing |
 | `keysticktest.py` | the key stick: `--host` what is written on a stick and what is left alone; in a VM starts with the stick, without it, with the code, with the passphrase, a second stick, a lost one, pulling it out |
 | `gfxdrawtest.py` | the graphics drivers: `--host` every decision about who draws; in a VM with a made-up card (`screensmod.py`) a driver that works, crashes, hangs, draws wrongly, and a desktop that dies |
+| `memtest.py` | a program eats all the memory, in several ways: it is ended, nothing else is, and the computer answers all the time; a big program that fits is left alone |
+| `hardentest.py` | kernel modules without a signature or with a changed byte are refused; eighteen usual ways to more rights, tried as a normal user; every service is killed once and has to come back |
 | `boxtest.py` | `privos-box`: about ninety single actions in real boxes, broken and random profiles, and the same matrix on the kernel of the image |
 | `updatetest.py` | `privos-update install`: every kind of changed setting, the power cut after every step, an update in a VM, a new version that does not start, the way back |
 | `updatenettest.py` | `privos-update check` and `get`, Settings > Updates: signatures, damaged and old descriptions, a download over a connection that breaks; in a VM the whole way from *Look now* to the restart into the new version (a stand-in plays the project's page; the VM has no network card) |
-| `vpntest.py` | the VPN in front of Tor: the firewall rules in every state, what leaves the network card (only WireGuard), what happens when the server is silent, the tunnel is deleted or the settings are damaged; signing in at a stand-in for Mullvad, over HTTPS and with the certificates of the system; Settings > VPN |
+| `vpntest.py` | the VPN in front of Tor: the firewall rules in every state, what leaves the network card (only WireGuard), what happens when the server is silent, the tunnel is deleted or the settings are damaged; rows of 2, 3, 5 and 16 real WireGuard servers, each in a network of its own (what does each one see, one in the middle dies, the computer starts again), DAITA against a server made of GotaTun (the size of every packet on the wire); signing in at a stand-in for Mullvad, over HTTPS and with the certificates of the system; Settings > VPN |
 | `shellpreview.py` | renders the shell on the host with fake data; `--scenario compile` runs every QML file through the real engine |
 | `sitecheck.py` | on the host: builds the website (`site/`) with and without a release and checks links, pictures, checksums, English and German in step, contrast (`site/README.md`) |
 | `neutraltest.py`, `imagescantest.py` | on the host, no VM, with invented names: the build computer's name and kernel release leave the finished tree (`lfs/stage2/neutral.py`), and the image scan (`release.py image`) finds words planted in small made-up images, also inside compressed files |

@@ -90,15 +90,29 @@ one command are installed one after the other, not as one transaction. [PACKAGES
 
 ## The VPN in front of Tor
 
-It is off until the owner sets one up ([VPN.md](VPN.md) says what it is good for). The tunnel is the kernel's WireGuard, set up by systemd-networkd.
+It is off until the owner sets one up ([VPN.md](VPN.md) says what it is good for). The tunnels are the kernel's WireGuard, set up by systemd-networkd
+(with DAITA the first one is not, see below).
 A root helper on a socket (`/run/privos/vpn.sock`, group `gatewayctl`) writes the settings to `/etc/privos/vpn.conf` (root only) and asks for
 **root's password** with the brake of the Gateway switch before every change. It runs with a read-only system (only `/etc/privos` and `/run`
 can be written) and never speaks to the network; the talk with Mullvad is done by the desktop user's program, through Tor.
 
 While the VPN is on, the firewall has no rule any more that lets Tor out through a network card. What may leave there: packets with the mark
-of the tunnel to the one address and port of the server (only root can set a mark), and DHCP. These rules come from the settings and not from
+of the tunnel to the one address and port of the (first) server (only root can set a mark), and DHCP. These rules come from the settings and not from
 the state of the tunnel, so a server that is silent, a tunnel that is gone and a daemon that crashed all mean: nothing gets out. Damaged
 settings mean the same. `lfs/tools/vpntest.py` looks at the wire in all these cases, and during a start of the computer.
+
+**Several servers in a row** are tunnels inside of tunnels, two servers in each. Mullvad's own app has two servers at most; longer rows are an idea of this
+project, made of nothing but WireGuard. The packets of every tunnel carry a mark of their own, and the firewall lets each kind only into the tunnel before it,
+to the one address and port that belongs there: when one in the middle dies, none is left out. The test runs 18 servers with a network each and looks at what
+they see: only their neighbours. All tunnels use the same key of this computer, as Mullvad knows it. All servers belong to one company or are rented by it:
+the company can put together what they see, however many they are.
+
+**DAITA** needs a WireGuard that pads every packet and sends dummies, which the kernel's cannot. The first tunnel is made by GotaTun then, a program of Mullvad's
+in Rust, outside of the kernel. It runs as the user `privos-vpn` in a systemd sandbox: no capabilities, a read-only system, no home folders, no devices but the
+one tunnel, which root has made for it. The firewall lets this user out only to the address and port of the first server, and inside of the tunnel only to the
+one service that has to be asked for DAITA (`10.64.0.1`, port 1337). This service, and so the server, tells the program when to send dummies; what it answers is
+checked for its form and size. If the program ends, or the server gives no DAITA, nothing gets out. GotaTun is much younger than the kernel's
+WireGuard: DAITA is off until you switch it on.
 
 What this trusts: the VPN company learns your address, that you use Tor, and when. Of an app that you set to the VPN it learns the servers too. The
 size and the timing of the packets may still tell an observer on your line that there is Tor inside. The key of the tunnel lies on the disk

@@ -51,7 +51,7 @@ def networks():
     found = []
     for link in out_of(IP, '-j', '-4', 'addr', 'show', 'up'):
         name = link.get('ifname', '')
-        if name in ('lo', 'vpn0') or 'LOOPBACK' in link.get('flags', []) or not re.match(r'[A-Za-z0-9._-]{1,15}\Z', name):
+        if name == 'lo' or name.startswith('vpn') or 'LOOPBACK' in link.get('flags', []) or not re.match(r'[A-Za-z0-9._-]{1,15}\Z', name):
             continue
         for a in link.get('addr_info', []):
             try:

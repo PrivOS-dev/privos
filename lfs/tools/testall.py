@@ -85,7 +85,7 @@ VM = [                 # the long ones first: with two lanes they fill the time 
     ('gwtest', True, 20, ['gwtest.py', '{img}', '{out}']),
     ('updatetest', True, 45, ['updatetest.py', '{img}', '{out}']),   # the image over itself as an older version: there, back, a broken one, power cuts
     ('updatenettest', False, 40, ['updatenettest.py', '{img}', '{update}', '{out}', '--vm']),   # an older copy of the image asks, downloads the update file and becomes the image
-    ('vpntest', True, 30, ['vpntest.py', '{img}', '{out}', '--vm']),      # the VPN in front of Tor: what leaves the network card in every state
+    ('vpntest', True, 50, ['vpntest.py', '{img}', '{out}', '--vm']),      # the VPN in front of Tor: what leaves the network card in every state
     ('opentest', True, 25, ['opentest.py', '{img}', '{out}']),     # files open in the right program and leave no trace; the Tor display tells the truth
     ('appnettest', True, 30, ['appnettest.py', '{img}', '{out}']),       # Tor, the VPN or nothing, app by app, on the real system; the net watcher
     ('keeptest', True, 40, ['keeptest.py', '{img}', '{out}']),           # passwords typed into a real window, a QR code read from the screen
@@ -97,6 +97,8 @@ VM = [                 # the long ones first: with two lanes they fill the time 
     ('pkgvmtest', True, 30, ['pkgtest.py', '{img}', '{out}']),     # about 12 minutes: includes a real minute of waiting (the brake) and three resets
     ('flatpaktest', True, 60, ['flatpaktest.py', '{img}', '{out}']),     # a Flatpak repository built in the VM; the Tor tests in both roles; the Apps helper (phase apps)
     ('starttest', True, 20, ['starttest.py', '{img}', '{out}']),
+    ('memtest', True, 25, ['memtest.py', '{img}', '{out}']),             # a program eats all the memory: the computer goes on, only the program is gone
+    ('hardentest', True, 15, ['hardentest.py', '{img}', '{out}']),       # foreign kernel modules, ways to more rights, services that are killed
     ('audiotest-duplex', True, 20, ['audiotest.py', '{img}', '{out}', '--card', 'duplex', '--steps', 'devices,server,mic,shutdown']),
     ('sshtest', True, 15, ['sshtest.py', '{img}', '{out}']),
     ('freshcheck', True, 15, ['freshcheck.py', '{img}', '{out}']),

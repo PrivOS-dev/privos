@@ -21,11 +21,13 @@ Singleton {
     property string name: ""
     property string place: ""
     property string dns: ""
-    property string entry: ""               // two servers in a row: the first one ("name" is the second one then)
-    property string entryPlace: ""
-    property int port: 0
+    property var hops: []                   // several servers in a row: those before the last one ("name"), [{ name, place, tunnel }], tunnel: the number of its tunnel
+    property int chosenPort: 0              // of the first server, when somebody has chosen it
+    property string daita: ""               // "": off. "off": it comes with the VPN. "asking", "on", "silent", "refused", "broken"
+    property real extra: 0                  // the bytes that are only there because of DAITA
     property string until: ""               // Mullvad: the day the account was paid to when it was set up
-    property int age: -1                    // seconds since the server last answered; -1: never
+    property var ages: []                   // seconds since the server at the end of each tunnel last answered, the outermost tunnel first; -1: never
+    readonly property int age: ages.length > 0 ? ages[ages.length - 1] : -1
     property real rx: 0
     property real tx: 0
     // what Mullvad's name server blocks is in its address (branding/vpn/client.py); null: this is not Mullvad's
@@ -36,10 +38,16 @@ Singleton {
         return m && +m[1] > 0 && +m[1] < 64 ? kinds.filter((k, i) => +m[1] & (1 << i)) : null;
     }
     readonly property bool mullvad: set && blocks !== null
+    readonly property var route: set ? hops.concat([{ name: name, place: place, tunnel: Math.max(0, ages.length - 1) }]) : []        // every server, in the order of the way
+    function answers(tunnel) { return on && ages[tunnel] >= 0 && ages[tunnel] <= 200; }
     readonly property bool alive: on && age >= 0 && age <= 200
+    readonly property var quiet: {          // the server that does not answer (when one is silent, those behind it are too)
+        const t = ages.findIndex((a, i) => !answers(i));
+        return t < 0 ? null : { name: route.filter(r => r.tunnel === t).pop()?.name ?? name, age: ages[t] };
+    }
 
     property var places: []                 // Mullvad's: [{ country, city, servers }], after loadPlaces()
-    property var servers: []                // ... [{ name, country, city, own, hop }]
+    property var servers: []                // ... [{ name, country, city, own, daita }]
     property var ports: []                  // ... the ports they listen on: [[first, last], ...]
     property bool loading: false
     property var files: []                  // WireGuard files in the home folder
@@ -53,9 +61,12 @@ Singleton {
 
     readonly property string stateText: !set ? I18n.tr("No VPN is set up. Tor connects directly.")
         : !on ? I18n.tr("Off. Tor connects directly.")
-        : age < 0 ? I18n.tr("On, but the server has not answered yet. Until it does, nothing gets out.")
-        : alive ? I18n.tr("On. Tor connects through it.")
-        : I18n.tr("On, but the server has not answered for %1 minutes. Nothing gets out until it does.").arg(Math.floor(age / 60))
+        : daita === "refused" ? I18n.tr("On, but the first server gives no DAITA. Nothing gets out: choose another one, or switch DAITA off.")
+        : daita === "broken" ? I18n.tr("On, but DAITA does not work. Nothing gets out.")
+        : quiet === null ? I18n.tr("On. Tor connects through it.")
+        : daita === "asking" ? I18n.tr("On. The first server is asked for DAITA; until it answers, nothing gets out.")
+        : quiet.age < 0 ? I18n.tr("On, but the server %1 has not answered yet. Until it does, nothing gets out.").arg(quiet.name)
+        : I18n.tr("On, but the server %1 has not answered for %2 minutes. Nothing gets out until it does.").arg(quiet.name).arg(Math.floor(quiet.age / 60))
 
     function reasonOf(code) {
         switch (code) {
@@ -68,7 +79,9 @@ Singleton {
         case "devices": return I18n.tr("This Mullvad account already has five devices. Remove one on mullvad.net.");
         case "answer": return I18n.tr("Mullvad gave an answer PrivOS does not understand. A WireGuard file from mullvad.net works too, see below.");
         case "no-place": return I18n.tr("There is no server in that place.");
-        case "no-entry": return I18n.tr("There is no other server in the place for the first one.");
+        case "no-daita": return I18n.tr("No server in the first place has DAITA.");
+        case "too-many": return I18n.tr("So many servers do not fit behind each other.");
+        case "not-set": return I18n.tr("No VPN is set up. Tor connects directly.");
         case "port-range": return I18n.tr("Mullvad does not use this port.");
         case "no-time": return I18n.tr("This Mullvad account has no time left.");
         case "not-mullvad": case "no-block": return I18n.tr("This VPN is not from Mullvad.");
@@ -135,11 +148,12 @@ Singleton {
                 root.name = o.name ?? "";
                 root.place = o.place ?? "";
                 root.dns = o.dns ?? "";
-                root.entry = o.entry ?? "";
-                root.entryPlace = o.entry_place ?? "";
-                root.port = o.port ?? 0;
+                root.chosenPort = o.chosen_port ?? 0;
+                root.daita = o.daita ?? "";
+                root.extra = o.extra ?? 0;
                 root.until = o.until ?? "";
-                root.age = o.handshake > 0 ? Math.max(0, o.now - o.handshake) : -1;
+                if (JSON.stringify(root.hops) !== JSON.stringify(o.hops ?? [])) root.hops = o.hops ?? [];
+                root.ages = (o.tunnels ?? []).map(t => t > 0 ? Math.max(0, o.now - t) : -1);
                 root.rx = o.rx ?? 0;
                 root.tx = o.tx ?? 0;
             }

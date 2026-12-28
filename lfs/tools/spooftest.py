@@ -46,7 +46,7 @@ flags\t\t: fpu vme %s
 
 class Root:
     """a computer that is only files"""
-    def __init__(self, cpu='AMD Ryzen 7 5700X3D 8-Core Processor', vendor='AuthenticAMD', family=25, model=33, threads=16, l3=98304, ram=16288908, cpuid='name',
+    def __init__(self, cpu='AMD Ryzen 7 5800X 8-Core Processor', vendor='AuthenticAMD', family=25, model=33, threads=16, l3=32768, ram=16300000, cpuid='name',
                  board=('Gigabyte Technology Co., Ltd.', 'B550 GAMING X V2', '3'), cards=(('0x1002', '0x7550'),), gl='', vk='', flags=''):
         self.d = tempfile.mkdtemp(prefix='spooftest-')
         self.put('/proc/cpuinfo', '\n'.join(CPUINFO % (i, vendor, family, model, cpu, threads // 2, flags) for i in range(threads)))
@@ -57,7 +57,7 @@ class Root:
         for i in range(threads):
             self.put('/sys/devices/system/cpu/cpu%d/cache/index3/size' % i, '%dK\n' % l3)
             self.put('/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list' % i, '0-%d\n' % (threads - 1))
-        self.put('/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq', '4100000\n', 0o444)
+        self.put('/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq', '4700000\n', 0o444)
         self.put('/proc/zoneinfo', 'x', 0o444)
         for k, v in dict(board_vendor=board[0], board_name=board[1], bios_vendor='American Megatrends', bios_version='F15', bios_date='01/02/2024', product_name=board[1],
                          chassis_type=board[2], sys_vendor=board[0]).items():
@@ -148,9 +148,9 @@ def tables():
     sockets = {b['socket'] for b in parts.BOARDS}
     lost = [n for n in names if parts.socket_of(n) and not parts.board_choices({'board_name': 'x', 'board_vendor': 'y', 'chassis_type': '3'}, n)[1]]
     check('... and there is one for every desktop processor in the table', not lost and {parts.socket_of(n) for n in names} - {''} == sockets, (lost[:5], sockets))
-    r = [parts.ram_choices(t) for t in (16288908, 32000000, 8000000, 7600000, 65000000, 2000000)]
+    r = [parts.ram_choices(t) for t in (16300000, 32000000, 8000000, 7600000, 65000000, 2000000)]
     check('memory: the usual sizes, never more than there is', [b and b['name'] for _, b in r] == ['16 GB', '32 GB', '8 GB', '8 GB', '64 GB', '2 GB']
-          and all(c['kb'] <= t for (fit, _), t in zip(r, (16288908, 32000000, 8000000, 7600000, 65000000, 2000000)) for c in fit), [b for _, b in r])
+          and all(c['kb'] <= t for (fit, _), t in zip(r, (16300000, 32000000, 8000000, 7600000, 65000000, 2000000)) for c in fit), [b for _, b in r])
 
 
 def numbers():
@@ -194,8 +194,8 @@ def root_side():
         # ---- nothing chosen
         s = r.ask({'do': 'state'})[0]
         p = s.get('real', {})
-        check('nothing chosen: the real hardware, and what fits', s['ok'] and s['can'] and not s['on'] and not s['restart'] and s['open'] and p['cpu']['real'].startswith('AMD Ryzen 7 5700X3D')
-              and p['cpu']['best'] == 'AMD Ryzen 7 5800X3D 8-Core Processor' and p['gpu']['real'] == CARD and p['gpu']['best'] == 'AMD Radeon RX 9070' and p['ram']['best'] == '16'
+        check('nothing chosen: the real hardware, and what fits', s['ok'] and s['can'] and not s['on'] and not s['restart'] and s['open'] and p['cpu']['real'].startswith('AMD Ryzen 7 5800X 8-Core')
+              and p['cpu']['best'] == 'AMD Ryzen 7 5700X 8-Core Processor' and p['gpu']['real'] == CARD and p['gpu']['best'] == 'AMD Radeon RX 9070' and p['ram']['best'] == '16'
               and p['board']['best'].startswith('B550') and p['board']['real'] == 'Gigabyte Technology Co., Ltd. B550 GAMING X V2', s)
         want = {k: p[k]['best'] for k in p}
         a = r.ask({'do': 'set', 'parts': want}, {'do': 'set', 'parts': want, 'password': 'wrong'}, {'do': 'unlock'})
@@ -214,7 +214,7 @@ def root_side():
         check('the next start: the kernel gets the values', o.returncode == 0 and lines.get('cpu.name') == want['cpu'] and lines.get('ram.kb') == '16252928' and lines.get('mac') == '1'
               and re.match(r'[0-9a-f]{32}\Z', lines.get('key', '')) and lines.get('dmi.board_name') and 'cpu.l3' not in lines, (o.stderr, k))
         check('... only fields of the mainboard that this computer has', {x[4:] for x in lines if x.startswith('dmi.')} == {'board_vendor', 'board_name', 'bios_vendor', 'bios_version', 'bios_date', 'product_name', 'chassis_type', 'sys_vendor'}, lines)
-        check('... the state is written down, without the real values', st['on'] and st['why'] == '' and sorted(st['parts']) == sorted(want) and st['left'] == [] and '5700X3D' not in json.dumps(st)
+        check('... the state is written down, without the real values', st['on'] and st['why'] == '' and sorted(st['parts']) == sorted(want) and st['left'] == [] and '5800X 8-Core' not in json.dumps(st)
               and os.stat(r.d + '/run/privos/spoof.json').st_mode & 0o777 == 0o640 and os.stat(r.d + '/run/privos/spoof-real.json').st_mode & 0o777 == 0o600, st)
         d = r.read('/run/privos/drirc')
         check('... OpenGL and Vulkan', 'force_gl_renderer" value="AMD Radeon RX 9070 (radeonsi, navi48' in d and 'force_vk_devicename" value="AMD Radeon RX 9070 (RADV NAVI48)' in d
@@ -225,12 +225,12 @@ def root_side():
         check('... files that would give it away are closed', os.stat(r.d + '/proc/zoneinfo').st_mode & 0o077 == 0 and os.stat(r.d + '/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq').st_mode & 0o077 == 0)
         check('... and until the services run, this start is a try', os.path.exists(r.d + '/var/lib/privos/spoof-trying') and r.run('settled').returncode == 0 and not os.path.exists(r.d + '/var/lib/privos/spoof-trying'))
         # ---- while it is in force (the files tell something else now)
-        r.put('/proc/privos_spoof', 'on=1\ncpuid=name\ntold=1\nram.kb=16288908\n')
+        r.put('/proc/privos_spoof', 'on=1\ncpuid=name\ntold=1\nram.kb=16300000\n')
         r.put('/proc/cpuinfo', '\n'.join(CPUINFO % (i, 'AuthenticAMD', 25, 33, want['cpu'], 8, '') for i in range(16)))
         r.put('/proc/meminfo', 'MemTotal:       16252928 kB\n')
         a = r.ask({'do': 'state'}, {'do': 'unlock', 'password': 'wrong'}, {'do': 'unlock', 'password': 'right'}, {'do': 'set', 'parts': want}, {'do': 'set', 'parts': want | {'ram': '8'}})
-        check('in force: what is really there takes the password', a[0]['on'] and not a[0]['restart'] and 'real' not in a[0] and '5700X3D' not in json.dumps(a[0]) and a[1].get('error') == 'bad-password'
-              and a[2]['real']['cpu']['real'].startswith('AMD Ryzen 7 5700X3D') and a[2]['real']['gpu']['real'] == CARD and a[2]['real']['ram']['real'] == 16288908, a[:3])
+        check('in force: what is really there takes the password', a[0]['on'] and not a[0]['restart'] and 'real' not in a[0] and '5800X 8-Core' not in json.dumps(a[0]) and a[1].get('error') == 'bad-password'
+              and a[2]['real']['cpu']['real'].startswith('AMD Ryzen 7 5800X 8-Core') and a[2]['real']['gpu']['real'] == CARD and a[2]['real']['ram']['real'] == 16300000, a[:3])
         check('... the same again changes nothing, something else takes a restart', not a[3]['restart'] and a[4]['restart'] and r.json('/var/lib/privos/spoof.json')['ram']['id'] == '8'
               and r.json('/var/lib/privos/spoof.json')['numbers']['key'] == conf['numbers']['key'], a[3:])
         a = r.ask({'do': 'off', 'password': 'right'})[0]
@@ -271,7 +271,7 @@ def root_side():
 
     p = offers(cpu='12th Gen Intel(R) Core(TM) i7-12700K', vendor='GenuineIntel', family=6, model=151, threads=20, l3=25600, cpuid='all', board=('Micro-Star International Co., Ltd.', 'PRO Z690-A DDR4(MS-7D25)', '3'))
     check('an Intel processor: the same generation and number of cores', p['cpu']['best'] == '12th Gen Intel(R) Core(TM) i7-12700' and all('i7-127' in c['id'] for c in p['cpu']['choices']) and 'MSI' in p['board']['choices'][0]['name'], p['cpu'])
-    p = offers(cpu='AMD Ryzen 7 5700X3D 8-Core Processor', cpuid='no', flags='hypervisor')
+    p = offers(cpu='AMD Ryzen 7 5800X 8-Core Processor', cpuid='no', flags='hypervisor')
     check('a virtual machine: the processor stays, and it says why', p['cpu']['choices'] == [] and p['cpu']['best'] == '' and p['cpu']['why'] == 'vm' and p['gpu']['why'] == 'soft', p)
     p = offers(cpu='Strange CPU 9000', board=('LENOVO', '21HM', '10'), vk='AMD Radeon RX 9060 (RADV NAVI44)')
     check('nothing fits: it stays real, and it says why', [p[k]['why'] for k in ('cpu', 'board', 'gpu')] == ['unknown', 'laptop', 'last'] and p['numbers']['best'] == 'new', p)

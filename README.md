@@ -37,7 +37,7 @@ A private Linux for your Tor work, built completely from scratch ([Linux From Sc
 | Kernel | Linux 7.1.8 for real computers and VMs: graphics (Intel, AMD, NVIDIA through the open nouveau driver, virtual GPUs), with the matching 3D drivers (Mesa), NVMe, SATA and USB storage, Ethernet, Wi-Fi, sound, touchpads and touchscreens; started by an initramfs that can unlock an encrypted disk. Hardened: `lockdown=integrity`, Yama, Landlock, signed modules only, no `/dev/mem`, kexec, io_uring, userfaultfd or debugfs, restricted `dmesg`/kernel pointers/BPF, `slab_nomerge`, `init_on_alloc`, page-table isolation, randomized memory layout. zram swap (zstd) instead of a swap partition. CPU microcode (Intel and AMD) is loaded at the very start. |
 | Installer | On the start screen: erase a disk, use free space next to other systems (Windows included), or partition by hand; optional **LUKS2 disk encryption**, with a passphrase or with **a USB stick as the key** (without the stick the computer does not start, and the disk cannot be read); UEFI and BIOS. See [docs/INSTALL.md](docs/INSTALL.md). |
 | Start screen | Loading screen with the PrivOS logo, first-start setup (you choose the passwords), then the cards: Desktop, Terminal, Gateway, Private (and Install on an installation medium). Drawn straight onto the framebuffer by a small Python program: no graphics stack needed, it is there as soon as the kernel is. |
-| Network | Wired and **Wi-Fi**. Two modes for the internet link, chosen automatically at boot (details below). Fail-closed firewall: until the real rules are loaded nothing leaves the machine. IPv6 is off. If you want, **a VPN in front of Tor** (Mullvad, or any WireGuard file): [docs/VPN.md](docs/VPN.md). |
+| Network | Wired and **Wi-Fi**. Two modes for the internet link, chosen automatically at boot (details below). Fail-closed firewall: until the real rules are loaded nothing leaves the machine. IPv6 is off. If you want, **a VPN in front of Tor** (Mullvad with up to 16 servers in a row and DAITA, or any WireGuard file): [docs/VPN.md](docs/VPN.md). |
 | Desktop | [Hyprland](https://hypr.land) with its own shell (Quickshell/Qt 6): bar, notifications, application launcher, lock screen (your account password), power menu, Settings. Screenshots with an editor, music keys, a night light, an app lock with a PIN, a net watcher: **[docs/DESKTOP.md](docs/DESKTOP.md)**. Smooth, quiet animations (switchable) and a sound theme. What you can see through (the terminal, the browser) shows the picture of the desktop blurred. Terminal: [kitty](https://sw.kovidgoyal.net/kitty/) with a PrivOS-colored config, [fastfetch](https://github.com/fastfetch-cli/fastfetch) with the PrivOS logo as ASCII art in every new terminal. Editor: vim. |
 | Sound | PipeWire and WirePlumber from the first start: speakers, headphones, HDMI and USB audio, volume and microphone keys, system sounds (start-up, USB in and out, charger, notifications, lock, ...). The microphone is opened only when a program asks, and the bar shows a red microphone while one records. |
 | Settings | One window (`Super+,`) for almost everything: screens, sound, power, appearance, keyboard and mouse, notifications, privacy, what programs learn about the hardware, the way out of every app, network (Tor, Wi-Fi), a VPN in front of Tor, language and time (time zone, setting the clock), updates, system, shortcuts. Two or more screens are supported. See *Settings*. |
@@ -152,7 +152,7 @@ Shut down / restart / log out: the power icon in the bar. (There is no polkit: a
 | Apps | For every app: **Tor**, **VPN** (asks for root's password) or **no internet**; and the lock with the PIN. |
 | Net watcher | Which app talks to which server right now, how much, and through what. |
 | Network and Tor | State of Tor or of the gateway; **Wi-Fi** (switch, networks in range, connect, saved networks, hidden network); in the Gateway desktop also *New identity* and *Restart Tor*. |
-| VPN | A VPN in front of Tor: Mullvad with an account number, or the WireGuard file of another provider; the server, on and off, a second server on the way (multihop), blocking lists, the port. Changes ask for root's password. |
+| VPN | A VPN in front of Tor: Mullvad with an account number, or the WireGuard file of another provider; the servers, one or up to 16 in a row (multihop), DAITA, on and off, blocking lists, the port. Changes ask for root's password. |
 | Language and time | English / Deutsch (the shell restarts), 24-hour clock, time zone **of the desktop** (the machine itself stays on UTC, because a time zone tells a website or a server where you are), **set the date and time**, the **automatic clock** (through Tor, never NTP), and *Hardware clock in local time* for a dual boot with Windows. |
 | Updates | Is there a newer PrivOS (asked through Tor, only when you press the button), what is new in it, download, install; the version before it: start it next, or delete it. Installing asks for root's password. **Browser and apps**: new versions come by themselves once a day, through Tor; the switch for that, *Look now*, and the way back to the browser version before. |
 | System | What this machine is (kernel, RAM, disk, Tor version), a terminal, the summary with the logo. |
@@ -205,13 +205,14 @@ The network you are in and your provider can see that you use Tor. With a VPN in
 ```bash
 privos-vpn places                       # Mullvad's servers (the list comes through Tor)
 privos-vpn mullvad "Malmö, Sweden"      # asks for the account number and for root's password
+privos-vpn server Norway Zurich Sweden  # three servers in a row (up to 16); --daita on: dummy packets on the way to the first one
 privos-vpn import FILE.conf             # any other provider with WireGuard
 privos-vpn status | on | off | forget
 ```
 
 Once it is set up, an app can use the VPN **instead of** Tor (*Settings > Apps*): voice calls, games and large downloads work then.
 
-If the VPN fails, nothing gets out until it is back or you switch it off: the firewall lets only the packets to the one server through. What it does for you and what it does not, and what has not been tried yet (a real Mullvad account): [docs/VPN.md](docs/VPN.md).
+If the VPN fails, nothing gets out until it is back or you switch it off: the firewall lets only the packets to the (first) server through. What it does for you and what it does not, and what has not been tried yet (a real Mullvad account): [docs/VPN.md](docs/VPN.md).
 
 ### Clock and time zone
 
@@ -438,8 +439,10 @@ Tests run in QEMU without a window (`lfs/tools/`); **run them on a disposable co
 | `keysticktest.py` | the key stick: starts with it, without it, with the emergency code, with a passphrase, a second stick, a lost one, pulling it out |
 | `spooftest.py` | the Hardware Spoof: what every way of asking says with it, and that a wrong setting stops nothing |
 | `gfxdrawtest.py` | who draws the desktop, the graphics card or the processor: a made-up card that works, crashes, hangs or draws wrongly |
+| `memtest.py` | a program eats all the memory: only that program is ended, the desktop goes on and answers all the time |
+| `hardentest.py` | the kernel refuses modules without the right signature; the usual ways of a normal user to more rights; every service that is killed comes back by itself |
 | `boxtest.py` | `privos-box`: about ninety single actions in real boxes, broken and random profiles, on the host and on the kernel of the image |
-| `vpntest.py` | the VPN in front of Tor: only WireGuard to the one server leaves the network card, and nothing at all when it is silent, broken or its settings are damaged; signing in at a stand-in for Mullvad over HTTPS, and Settings > VPN |
+| `vpntest.py` | the VPN in front of Tor: only WireGuard to the (first) server leaves the network card, and nothing at all when it is silent, broken or its settings are damaged; rows of up to 16 servers, of which each one sees only its neighbours; DAITA; signing in at a stand-in for Mullvad over HTTPS, and Settings > VPN |
 | `updatetest.py`, `updatenettest.py` | updates: every kind of changed setting, the power cut at every step, a new version that does not start, the way back; signatures, damaged and old answers, a download over a connection that breaks, and the whole way in Settings > Updates with a stand-in for the project's page |
 | `audiotest.py` | sound server, devices, volume keys, the microphone indicator, system sounds recognised from a recording of the virtual sound card, animation profiles |
 | `browsertest.py` | Zen: started from the launcher as a native Wayland window, the sandbox of every process, every locked setting read back from the running browser, and that **everything it sends ends at Tor's two doors** (Tor is replaced by a stand-in that records names and connections, with a sniffer on a second link, the firewall's drop counter and a positive and a negative control); its look (files, colours, glass, the file dialog, both switches, and that a website measures the same with and without it); sound, speed of the software renderer, the Private session (a visited name is on the disk image after a Desktop session and not after a Private one) |
@@ -471,6 +474,7 @@ Tests run in QEMU without a window (`lfs/tools/`); **run them on a disposable co
 ## Good to know
 
 - RAM (VM with 2 GB, measured in the tests): about 330 MB in the text console; about 440 MB with the desktop (the Gateway desktop with its panel a little more; Private about the same plus what the session stores in RAM). The first kitty window costs a few MB more, later ones very little.
+- When the memory is full, PrivOS ends the program that needs the most (of a browser: one tab) before the computer stands still, and says so ([docs/DESKTOP.md](docs/DESKTOP.md)).
 - **Who draws.** PrivOS has the 3D drivers for the common graphics cards (Intel, AMD, NVIDIA through nouveau). At the start it tries the card, unseen; if the trial goes wrong, the processor draws, which is slower but works. *Settings > Displays* shows who draws and lets you choose. In a VM it is usually the processor. **None of this has been tried with a real card yet** ([docs/HARDWARE.md](docs/HARDWARE.md)).
 - **Not tested on real hardware yet** (see the status note above): graphics drivers on real GPUs (NVIDIA only through the open nouveau driver; the proprietary driver is not included and cannot be loaded: signed modules only), several real monitors, real Wi-Fi chips, sleep on real firmware, touchpads, speakers and microphones. `privos-hwinfo` and the safe-graphics entry of the boot menu are there for this.
 - **Secure Boot must be off**: the boot loader is not signed.

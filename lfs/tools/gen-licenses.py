@@ -123,7 +123,7 @@ PACKAGES = [
     # ---- graphics, fonts, desktop libraries
     ('CMake', 'cmake-', 'BSD-3-Clause', ''),
     ('Rust (compiler, build only)', 'rust-1.', 'MIT OR Apache-2.0', BUILD),
-    ('rust-bindgen', 'rust-bindgen-', 'BSD-3-Clause; its 48 crates (sources/crates-bindgen): MIT, Apache-2.0, ISC or Unlicense, some with Unicode-3.0', BUILD),
+    ('rust-bindgen', 'rust-bindgen-', 'BSD-3-Clause; its 48 crates (sources/crates-bindgen.tar): MIT, Apache-2.0, ISC or Unlicense, some with Unicode-3.0', BUILD),
     ('cbindgen (the finished program of the project)', 'cbindgen-', 'MPL-2.0', BUILD),
     ('SPIRV-Headers', 'SPIRV-Headers-', 'MIT', BUILD),
     ('SPIRV-Tools', 'SPIRV-Tools-', 'Apache-2.0', BUILD),
@@ -186,7 +186,7 @@ PACKAGES = [
     ('libXcomposite', 'libXcomposite-', 'MIT-style', ''),
     ('libXdamage', 'libXdamage-', 'MIT-style', ''),
     ('libXinerama', 'libXinerama-', 'MIT-style', ''),
-    ('Mesa', 'mesa-26.3.1.tar', 'MIT (and others, see the source); its NVIDIA driver uses six Rust crates (sources/crates-mesa): MIT OR Apache-2.0', ''),
+    ('Mesa', 'mesa-26.3.1.tar', 'MIT (and others, see the source); its NVIDIA driver uses six Rust crates (sources/crates-mesa.tar): MIT OR Apache-2.0', ''),
     ('LLVM (for the software renderer)', 'llvm-project-', 'Apache-2.0 WITH LLVM-exception', ''),
     ('Hyprland', 'Hyprland-', 'BSD-3-Clause', ''),
     ('aquamarine', 'aquamarine-', 'BSD-3-Clause', ''),
@@ -236,6 +236,7 @@ PACKAGES = [
     ('ALSA topology configuration', 'alsa-topology-conf-', 'BSD-3-Clause', ''),
     ('PipeWire', 'pipewire-', 'MIT', ''),
     ('WirePlumber', 'wireplumber_', 'MIT', ''),
+    ('GotaTun (WireGuard with DAITA)', 'crates-gotatun/', 'MPL-2.0; it uses 123 other Rust crates (sources/crates-gotatun.tar): nearly all MIT OR Apache-2.0 or MIT, some BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0 or CC0-1.0, one WTFPL (tun). Their texts: /usr/share/licenses/gotatun', ''),
     # ---- disk encryption
     ('cryptsetup', 'cryptsetup-', 'GPL-2.0-or-later WITH cryptsetup-OpenSSL-exception (library: LGPL-2.1-or-later)', ''),
     ('popt', 'popt-', 'MIT', ''),
@@ -297,12 +298,13 @@ PACKAGES = [
 ]
 
 ARCHIVE = re.compile(r'\.(tar\.(gz|xz|bz2|zst)|tgz|zip|pem|whl|ttf|ttc)$|(?<=[0-9])-ubuntu[0-9.]+$')         # (the last one: cbindgen, a finished program)
+CRATES = ['crates-gotatun/gotatun-0.11.0.crate']            # (a program that comes in Rust packages only)
 NOT_PACKAGES = re.compile(r'(\.log|\.config(\.old)?|md5sums|\.sha256sum|\.patch)$')
 
 
 def sources():
     names = sorted(os.listdir(SRC))
-    return [n for n in names if ARCHIVE.search(n) and not NOT_PACKAGES.search(n)], [n for n in names if n.endswith('.patch')]
+    return [n for n in names if ARCHIVE.search(n) and not NOT_PACKAGES.search(n)] + [n for n in CRATES if os.path.exists(os.path.join(SRC, n))], [n for n in names if n.endswith('.patch')]
 
 
 def version_of(fname):

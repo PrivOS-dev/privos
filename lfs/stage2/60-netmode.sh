@@ -10,7 +10,8 @@ cat > /usr/share/privos/nft-standalone.conf <<'EOT'
 # Everything else is redirected into Tor; what cannot be redirected (UDP, ICMP, ...) is refused.
 #
 # With a VPN in front of Tor (privos-vpn) even Tor gets out only through its tunnel "vpn0", and nothing but the encrypted packets of that tunnel
-# (the mark 0x5056) leaves through the network card.
+# (the mark 0x5056) leaves through the network card. Several servers in a row are tunnels in tunnels (vpn1, vpn2 ... and the last one is vpn0): the packets of
+# each (the marks 0x5102 ...) go into the one before it and nowhere else. With DAITA the first tunnel belongs to a program, the user privos-vpn (uid 106).
 #
 # Apps: every app of the desktop runs in a control group of its own (branding/apps: privos-run, apps-handler). The handler puts the groups into
 # these sets, as /etc/privos/apps.conf says. An app in app_vpn uses the VPN instead of Tor (its packets get the mark 0x5001): the tunnel or nothing.
@@ -33,7 +34,8 @@ table inet privos {
   }
   chain apps {
     type route hook output priority -150; policy accept;
-    meta mark 0x5056 ct mark set 0x40000002 return   #VPN
+    meta mark { 0x5056, 0x5102-0x51ff } ct mark set 0x40000002 return   #VPN
+    meta skuid 106 ct mark set 0x40000002 return   #DAITA
     meta skuid 105 ct direction original ct mark set 0x40000001
     meta skuid 105 return
     ct mark 0 ct mark set socket cgroupv2 level 2 map @app_mark
@@ -41,7 +43,7 @@ table inet privos {
   }
   chain output {
     type filter hook output priority 0; policy drop;
-    meta mark 0x5056 ip daddr @VPN_IP@ udp dport @VPN_PORT@ accept   #VPN
+    @VPN_TUNNELS@   #VPN
     socket cgroupv2 level 2 @app_blocked jump app_blocked
     meta mark 0x5001 goto app_vpn
     oif lo accept
@@ -82,6 +84,7 @@ table inet privos {
     type filter hook postrouting priority 300; policy accept;
     meta mark 0x5001 oifname != { "lo", "vpn0" } counter drop
     ct mark & 0x80000000 != 0 oifname != { "lo", "vpn0" } counter drop
+    meta mark 0x5102-0x51ff oifname != "vpn*" counter drop   #VPN
     meta mark 0x5001 oifname "vpn0" ip saddr != @VPN_ADDRESS@ counter drop   #VPN
   }
   chain forward { type filter hook forward priority 0; policy drop; }
@@ -89,7 +92,8 @@ table inet privos {
 table ip privos_nat {
   chain output {
     type nat hook output priority -100; policy accept;
-    meta mark 0x5056 return   #VPN
+    meta mark { 0x5056, 0x5102-0x51ff } return   #VPN
+    meta skuid 106 return   #DAITA
     meta skuid 105 return
     meta mark 0x5001 meta l4proto { tcp, udp } th dport 53 counter dnat to @VPN_DNS@   #DNS
     meta mark 0x5001 udp dport 53 counter redirect to :5353   #NODNS

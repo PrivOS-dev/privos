@@ -2,9 +2,10 @@
 """privos-vpn - a WireGuard VPN in front of Tor: the network then sees a VPN instead of Tor, the VPN sees Tor but not what you do.
 
     privos-vpn                         what is set, and whether the tunnel is alive
-    privos-vpn mullvad [PLACE] [...]   set up Mullvad: asks for the account number, makes a key, registers it (through Tor)
+    privos-vpn mullvad [PLACE ...]     set up Mullvad: asks for the account number, makes a key, registers it (through Tor)
     privos-vpn places                  the places Mullvad has servers in
-    privos-vpn server PLACE [...]      another server ("Sweden", "Malmö", the name of a server, or "any")
+    privos-vpn server PLACE ...        another server ("Sweden", "Malmö", the name of a server, or "any"). Several places: that many servers in a row
+                                       (multihop), in this order. The first one sees your address, the last one is what the others see
     privos-vpn import FILE.conf        a WireGuard file of any provider
     privos-vpn on | off                switch it (the settings stay)
     privos-vpn forget                  delete the settings and the key
@@ -12,12 +13,14 @@
                                        the account number (only for mullvad), then root's password
 
 For "mullvad" and "server"; what is not given stays as it is:
-    --entry PLACE | no                 two servers in a row (multihop): the first one is in this place
-    --port NUMBER | auto               the port of the server, for a network that blocks the usual one (not with two servers)
+    --port NUMBER | auto               the port of the (first) server, for a network that blocks the usual one
+    --daita on | off                   DAITA: every packet to the first server gets the same size, with dummies between them, so that nobody on the line can tell from
+                                       the pattern what goes on. Needs more data, and only some servers have it
     --block LIST | none                what the name server of Mullvad does not answer for: ads,trackers,malware,adult,gambling,social
                                        (for apps that use the VPN; the others ask Tor for names)
     --own                              only servers that belong to Mullvad; the others are rented
-    --keep                             stay with the server of now if it fits
+    --keep                             stay with the servers of now where they fit, each at its number in the row
+    --now NAME,NAME,...                the same for Settings, which knows what it has moved: the server that each place has now ("-": none)
 
 Everything that changes something asks for root's password. Nothing here needs root: the root side is /usr/lib/privos/vpn-handler.
 The account number is used once and not stored. Mullvad is asked through Tor, so the first set-up needs a connection to Tor."""
@@ -25,10 +28,11 @@ import configparser, getpass, ipaddress, json, os, random, re, socket, ssl, sys,
 
 API = 'https://api.mullvad.net'
 RELAYS = '/public/relays/wireguard/v2'
-HOPS = '/www/relays/wireguard/'                # the list of the website: only it has the ports for two servers in a row
+WEBSITE = '/www/relays/wireguard/'             # the list of the website: only it says which servers have DAITA, and the ports for two servers in one tunnel
 PLAIN_DNS = '10.64.0.1'                        # Mullvad's name server in the tunnel. One that blocks: 100.64.0.N, N is the sum of
 BLOCKS = {'ads': 1, 'trackers': 2, 'malware': 4, 'adult': 8, 'gambling': 16, 'social': 32}
 USUAL_PORT = 51820
+MOST = 8                                       # tunnels in tunnels (vpn-net says why). That makes 16 servers, two in each; 15 with DAITA or a port of one's own
 CACHE = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'privos', 'mullvad-relays.json')
 WORDS = {
     'no-service': 'the VPN service does not answer', 'gateway': 'behind a gateway VM the VPN belongs into that VM', 'forbidden': 'this user may not do that',
@@ -39,7 +43,7 @@ WORDS = {
     'devices': 'this Mullvad account already has five devices: remove one on mullvad.net', 'answer': 'Mullvad gave an answer this program does not understand',
     'no-place': 'there is no server in that place', 'no-file': 'the file cannot be read', 'not-wireguard': 'this is not a WireGuard file with one server',
     'split': 'this VPN does not carry everything (AllowedIPs has no 0.0.0.0/0)', 'no-host': 'the name of the server cannot be found', 'number': 'an account number has 16 digits',
-    'no-entry': 'there is no other server in the place for the first one', 'port-range': 'Mullvad does not use this port', 'no-block': 'there is no such list to block: ' + ', '.join(BLOCKS),
+    'no-daita': 'no server with DAITA is there for the first place', 'too-many': 'these are too many servers in a row', 'port-range': 'Mullvad does not use this port', 'no-block': 'there is no such list to block: ' + ', '.join(BLOCKS),
     'not-mullvad': 'this VPN is not from Mullvad', 'no-time': 'this Mullvad account has no time left',
 }
 
@@ -96,11 +100,10 @@ def http(path, body=None, token=None):
 
 
 def read_relays(o):
-    """the list of servers -> [{"name", "country", "city", "ip", "peer", "own": it belongs to Mullvad, "hop": its port as the second one of two, or 0}]"""
+    """the list of servers -> [{"name", "country", "city", "ip", "peer", "own": it belongs to Mullvad, "hop": its port as the second one of two, or 0, "daita"}]"""
     out = []
     try:
-        places = o['locations']
-        hops = o.get('hops') or {}
+        places, hops, daita = o['locations'], o.get('hops') or {}, set(o.get('daita') or [])
         for r in o['wireguard']['relays']:
             if not r.get('active', True):
                 continue
@@ -108,7 +111,7 @@ def read_relays(o):
             ip = str(ipaddress.IPv4Address(r['ipv4_addr_in']))
             if re.fullmatch(r'[a-z0-9-]{1,60}', r['hostname']) and re.fullmatch(r'[A-Za-z0-9+/]{43}=', r['public_key']) and where.get('country'):
                 out.append({'name': r['hostname'], 'country': str(where['country'])[:40], 'city': str(where.get('city') or '')[:40], 'ip': ip, 'peer': r['public_key'],
-                            'weight': max(1, int(r.get('weight') or 1)), 'own': r.get('owned') is True, 'hop': hops.get(r['hostname'], 0)})
+                            'weight': max(1, int(r.get('weight') or 1)), 'own': r.get('owned') is True, 'hop': hops.get(r['hostname'], 0), 'daita': r['hostname'] in daita})
     except (KeyError, TypeError, ValueError, AttributeError):
         raise Stop('answer')
     if not out:
@@ -116,22 +119,23 @@ def read_relays(o):
     return out
 
 
-def read_hops(o):
-    """the list of the website -> {name of a server: its port as the second one of two}"""
+def read_website(o):
+    """the list of the website -> {name of a server: its port as the second one of two}, [the servers that have DAITA]"""
     try:
-        return {r['hostname']: r['multihop_port'] for r in o if type(r.get('multihop_port')) is int and 0 < r['multihop_port'] < 65536}
+        return ({r['hostname']: r['multihop_port'] for r in o if type(r.get('multihop_port')) is int and 0 < r['multihop_port'] < 65536},
+                [r['hostname'] for r in o if r.get('daita') is True])
     except (KeyError, TypeError, AttributeError):
         raise Stop('answer')
 
 
-def lists(hops=False, cached=False):
-    """what Mullvad says about its servers; asked for once a day. `hops`: it has to say which of them can be the second one of two; `cached`: what is there, however old"""
+def lists(daita=False, cached=False):
+    """what Mullvad says about its servers; asked for once a day. `daita`: it has to say which of them have DAITA; `cached`: what is there, however old"""
     try:
         old = time.time() - os.stat(CACHE).st_mtime
         with open(CACHE) as f:
             o = json.load(f)
         read_relays(o)
-        if cached or (0 <= old < 86400 and (o['hops'] or not hops)):
+        if (cached or 0 <= old < 86400) and (o['daita'] or not daita):
             return o
     except (OSError, ValueError, KeyError, TypeError, Stop):
         pass
@@ -139,12 +143,12 @@ def lists(hops=False, cached=False):
         raise Stop('no-net')
     o = http(RELAYS)
     read_relays(o)
-    o = {'locations': o['locations'], 'wireguard': {'relays': o['wireguard']['relays'], 'port_ranges': o['wireguard'].get('port_ranges')}, 'hops': {}}
+    o = {'locations': o['locations'], 'wireguard': {'relays': o['wireguard']['relays'], 'port_ranges': o['wireguard'].get('port_ranges')}, 'hops': {}, 'daita': []}
     try:
-        o['hops'] = read_hops(http(HOPS))
+        o['hops'], o['daita'] = read_website(http(WEBSITE))
     except Stop:
-        if hops:
-            raise                                            # (without two servers in a row everything else still works)
+        if daita:
+            raise                                            # (without DAITA everything else still works)
     try:
         os.makedirs(os.path.dirname(CACHE), mode=0o700, exist_ok=True)
         with open(CACHE + '.new', 'w') as f:
@@ -153,10 +157,6 @@ def lists(hops=False, cached=False):
     except OSError:
         pass
     return o
-
-
-def relays(hops=False):
-    return read_relays(lists(hops))
 
 
 def ports(o):
@@ -180,34 +180,61 @@ def places(rel):
     return [{'country': c, 'city': t, 'servers': n[(c, t)]} for c, t in sorted(n)]
 
 
-def pick(rel, want, own=False, hop=False, but='', keep=''):
-    """a server for "Sweden", "Malmö", "Malmö, Sweden" or "se-mma-wg-001"; for "any" or nothing: one of all. own: it belongs to Mullvad, hop: it can be the
-    second one of two, but: not this one, keep: this one if it fits"""
+def fits(r, want):
+    """is it a server for "Sweden", "Malmö", "Malmö, Sweden" or "se-mma-wg-001"? "any" and nothing: all of them are"""
     w = (want or '').strip().casefold()
-    fit = [r for r in rel if (w in ('', 'any') or w in (r['name'], r['country'].casefold(), r['city'].casefold(), place_of(r).casefold()))
-           and (r['own'] or not own) and (r['hop'] or not hop) and r['name'] != but]
-    if not fit:
-        raise Stop('no-place')
-    return next((r for r in fit if r['name'] == keep), None) or random.SystemRandom().choices(fit, [x['weight'] for x in fit])[0]
+    return w in ('', 'any', r['name'], r['country'].casefold(), r['city'].casefold(), place_of(r).casefold())
 
 
-def route(want, entry='', port=0, own=False, keep=('', '')):
-    """the server(s) -> what the root side wants to know. Two in a row: the packets go to the first one, at a port that belongs to the second one, whose key they have:
-    the first one passes them on and cannot open them"""
-    o = lists(hops=bool(entry))
-    rel = read_relays(o)
-    last = pick(rel, want, own, hop=bool(entry), keep=keep[0])
-    out = {'name': last['name'], 'place': place_of(last)[:60], 'peer': last['peer']}
-    if entry:
-        try:
-            first = pick(rel, entry, own, but=last['name'], keep=keep[1])
-        except Stop:
-            raise Stop('no-entry')
-        return dict(out, endpoint=first['ip'], port=last['hop'], entry=first['name'], entry_place=place_of(first)[:60])
-    port = port or USUAL_PORT
-    if not any(a <= port <= b for a, b in ports(o)):
+def pick(rel, wants, own=False, daita=False, keep=()):
+    """a server for each of the places, none of them twice. own: they belong to Mullvad, daita: the first one has it, keep: the server that each place has now, it stays if it fits.
+    Otherwise by chance, those that can carry more more often"""
+    chance, by_name = random.SystemRandom().random, {r['name']: r for r in rel}
+    lots = {r['name']: -chance() ** (1 / r['weight']) for r in rel}
+    choice = [sorted((r['name'] for r in rel if fits(r, w) and (r['own'] or not own) and (r['daita'] or i or not daita)), key=lots.get) for i, w in enumerate(wants)]
+    taken = {}                                               # name of a server -> the number of the place it is for
+
+    def seat(i, seen):
+        """one that is free; or one that is taken, if its place can have another one"""
+        new = [n for n in choice[i] if n not in seen]
+        seen.update(new)
+        name = next((n for n in new if n not in taken), None) or next((n for n in new if seat(taken[n], seen)), None)
+        if name:
+            taken[name] = i
+        return name
+    for i, name in enumerate(list(keep)[:len(wants)]):
+        if name in choice[i]:
+            taken.setdefault(name, i)
+    for i, w in enumerate(wants):
+        if i not in taken.values() and not seat(i, set()):
+            raise Stop('no-daita' if daita and i == 0 and any(fits(r, w) for r in rel) else 'no-place')
+    return [by_name[n] for n in sorted(taken, key=taken.get)]
+
+
+def tunnels(row, port=0, daita=False):
+    """the servers in a row -> the tunnels, the outermost first. Two servers can share one: the packets go to the first one, at a port that belongs to the second one, whose key
+    they have. The first one passes them on and cannot open them. More servers: tunnels in tunnels. The first server has one for itself when its port is chosen, and with DAITA,
+    which is between this computer and the end of the first tunnel"""
+    out = []
+    while row:
+        two = len(row) > 1 and row[1]['hop'] > 0 and not (not out and (port or daita))
+        out.append({'servers': row[:1 + two], 'endpoint': row[0]['ip'], 'port': row[1]['hop'] if two else (not out and port) or USUAL_PORT, 'peer': row[two]['peer']})
+        row = row[1 + two:]
+    if len(out) > MOST:
+        raise Stop('too-many')
+    return out
+
+
+def route(wants, port=0, daita=False, own=False, keep=()):
+    """the places, in the order of the way -> what the root side wants to know"""
+    o = lists(daita)
+    if port and not any(a <= port <= b for a, b in ports(o)):
         raise Stop('port-range')
-    return dict(out, endpoint=last['ip'], port=port)
+    row = pick(read_relays(o), wants, own, daita, keep)
+    way = tunnels(row, port, daita)
+    hops = [{'name': r['name'], 'place': place_of(r)[:60], 'tunnel': i} for i, t in enumerate(way) for r in t.pop('servers')]
+    last = hops.pop()
+    return {'name': last['name'], 'place': last['place'], 'hops': hops, 'daita': daita, 'way': way[:-1], **way[-1]}
 
 
 def dns_of(words):
@@ -226,12 +253,12 @@ def blocks(dns):
     return [w for w, bit in BLOCKS.items() if int(m[1]) & bit] if m and 0 < int(m[1]) < 64 else None
 
 
-def mullvad(account, password, want, entry='', port=0, block=(), own=False):
+def mullvad(account, password, wants, port=0, block=(), daita=False, own=False):
     number = re.sub(r'[\s-]', '', account)
     if not re.fullmatch(r'\d{16}', number):
         raise Stop('number')
     dns = dns_of(block)
-    where = route(want, entry, port, own)
+    where = route(wants, port, daita, own)
     token = http('/auth/v1/token', {'account_number': number}).get('access_token')
     if not isinstance(token, str) or not token:
         raise Stop('answer')
@@ -306,15 +333,18 @@ def show(s):
         return 'This computer sits behind a Tor gateway VM: a VPN belongs into that VM.'
     if not s['set']:
         return 'No VPN is set up. `privos-vpn mullvad` or `privos-vpn import FILE.conf` does that.'
-    where = s['name'] + (' in ' + s['place'] if s['place'] else '')
-    if s.get('entry'):
-        where += ', by way of %s in %s' % (s['entry'], s['entry_place'])
+    where = ' > '.join(h['name'] + (' in ' + h['place'] if h['place'] else '') for h in s['hops'] + [s])
+    if s['daita']:
+        where += ', with DAITA'
     if blocks(s['dns']):
         where += ', its name server blocks ' + ', '.join(blocks(s['dns']))
     if not s['on']:
         return 'The VPN is off (%s). Tor connects directly.' % where
+    if s['daita'] in ('refused', 'broken'):
+        return 'The VPN is on (%s), but %s. Nothing gets out.' % (where, {'refused': 'the first server gives no DAITA: choose another one, or `--daita off`'}.get(
+            s['daita'], 'DAITA does not work (journalctl -u privos-daita says why)'))
     if not s['handshake']:
-        return 'The VPN is on (%s), but the server has not answered yet. Until it does, nothing gets out.' % where
+        return 'The VPN is on (%s), but the %sserver has not answered yet. Until it does, nothing gets out.' % (where, 'last ' if s['hops'] else '')
     age = max(0, s['now'] - s['handshake'])
     return 'The VPN is on: %s. Last sign of life %d seconds ago, %.1f MB in, %.1f MB out.%s' % (
         where, age, s['rx'] / 1e6, s['tx'] / 1e6, ' That is long: the connection may be gone.' if age > 200 else '')
@@ -327,7 +357,7 @@ def options(argv):
         a, i = argv[i], i + 1
         if a in ('--own', '--keep', '--cached'):
             opt[a[2:]] = True
-        elif a in ('--entry', '--port', '--block') and i < len(argv):
+        elif a in ('--port', '--block', '--daita', '--now') and i < len(argv):
             v, i = argv[i], i + 1
             if a == '--port':
                 if v != 'auto' and not re.fullmatch(r'[1-9]\d{0,4}', v):
@@ -335,8 +365,12 @@ def options(argv):
                 v = 0 if v == 'auto' else int(v)
             elif a == '--block':
                 v = [] if v == 'none' else [w.strip().lower() for w in v.split(',')]
-            elif v in ('no', ''):
-                v = ''
+            elif a == '--now':
+                a, v = '--keep', v.split(',')
+            else:
+                if v not in ('on', 'off'):
+                    return None
+                v = v == 'on'
             opt[a[2:]] = v
         elif a.startswith('--'):
             return None
@@ -345,18 +379,17 @@ def options(argv):
     return words, opt
 
 
-def another(want, opt):
-    """another server of the Mullvad that is set up -> the request; what is not said in the options stays"""
+def another(wants, opt):
+    """other servers of the Mullvad that is set up -> the request; what is not said in the options stays"""
     now = ask({'op': 'status'})
     have = blocks(now['dns'])
     if not now['set']:
         raise Stop('not-set')
     if have is None:
         raise Stop('not-mullvad')
-    entry = opt.get('entry', now.get('entry') or '')
-    port = opt.get('port', 0 if now.get('entry') else now['port'])
+    keep = opt.get('keep', ())
     return {'op': 'server', 'dns': dns_of(opt.get('block', have)),
-            **route(want, entry, port, opt.get('own', False), keep=(now['name'] if opt.get('keep') else '', now.get('entry') if opt.get('keep') or 'entry' not in opt else ''))}
+            **route(wants, opt.get('port', now['chosen_port']), opt.get('daita', now['daita'] != ''), opt.get('own', False), [h['name'] for h in now['hops'] + [now]] if keep is True else keep)}
 
 
 def main(argv):
@@ -366,9 +399,9 @@ def main(argv):
     as_json = '--json' in argv
     args, opt = options([a for a in argv if a != '--json']) or (['?'], {})
     op = args[0] if args else 'status'
-    words = {'status': (1,), 'mullvad': (1, 2), 'places': (1,), 'server': (2,), 'import': (2,), 'on': (1,), 'off': (1,), 'forget': (1,)}
-    known = {'mullvad': {'entry', 'port', 'block', 'own'}, 'server': {'entry', 'port', 'block', 'own', 'keep'}, 'places': {'cached'}}
-    if len(args or [op]) not in words.get(op, ()) or not set(opt) <= known.get(op, set()):
+    words = {'status': (1, 1), 'mullvad': (1, 99), 'places': (1, 1), 'server': (2, 99), 'import': (2, 2), 'on': (1, 1), 'off': (1, 1), 'forget': (1, 1)}
+    known = {'mullvad': {'port', 'block', 'daita', 'own'}, 'server': {'port', 'block', 'daita', 'own', 'keep'}, 'places': {'cached'}}
+    if op not in words or not words[op][0] <= len(args or [op]) <= words[op][1] or not set(opt) <= known.get(op, set()):
         print(__doc__)
         return 1
 
@@ -382,17 +415,17 @@ def main(argv):
             o = lists(cached='cached' in opt)
             rel = read_relays(o)
             r = {'ok': True, 'places': places(rel), 'ports': ports(o),
-                 'servers': [{'name': s['name'], 'country': s['country'], 'city': s['city'], 'own': s['own'], 'hop': s['hop'] > 0} for s in sorted(rel, key=lambda s: s['name'])]}
+                 'servers': [{k: s[k] for k in ('name', 'country', 'city', 'own', 'daita')} for s in sorted(rel, key=lambda s: s['name'])]}
             text = '\n'.join('%-28s %-24s %d' % (p['country'], p['city'], p['servers']) for p in r['places'])
         else:
             if op == 'mullvad':
                 account = secret('Mullvad account number')
-                r = mullvad(account, secret("root's password"), args[1] if len(args) > 1 else '', **opt)
+                r = mullvad(account, secret("root's password"), args[1:] or ['any'], **opt)
             elif op == 'import':
                 req = import_file(args[1])
                 r = ask({'op': 'set', 'password': secret("root's password"), **req})
             elif op == 'server':
-                req = another(args[1], opt)
+                req = another(args[1:], opt)
                 r = ask({**req, 'password': secret("root's password")})
             else:
                 r = ask({'op': op, 'password': secret("root's password")})

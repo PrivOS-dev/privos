@@ -116,7 +116,8 @@ Build the image together with its update file (`cd lfs && IMG=privos-new.img UPD
 one line for each thing: people read these lines in Settings before they download.
 
 ```bash
-python3 -I lfs/tools/release.py dist lfs/privos-new.img 0.1.0 --notes notes.txt     # makes dist/: image, update, UPDATE, build tree, sources/, SHA256SUMS (takes a while)
+python3 -I lfs/tools/release.py dist lfs/privos-new.img 0.1.0 --notes notes.txt --sign-later     # makes dist/: image, update, UPDATE, build tree, sources/, SHA256SUMS (takes a while)
+python3 -I lfs/tools/release.py sign                                       # UPDATE.sig: asks for the passphrase of the release key
 gpg --detach-sign --armor dist/SHA256SUMS                                  # optional: dist/SHA256SUMS.asc
 gh release create v0.1.0 --draft --title "PrivOS 0.1.0" --notes "First public release. Not run on real computers yet: read the project page first."
 gh release upload v0.1.0 dist/privos-0.1.0-x86_64.img.zst dist/privos-0.1.0-build-tree.tar.zst dist/SHA256SUMS dist/SHA256SUMS.asc
@@ -149,7 +150,7 @@ A run that a release starts has the tag as its ref, and the environment `github-
 starts a second run on the default branch (the job `from-release`) and is over after a few seconds; the build is the run next to it.
 
 `python3 -I site/ghbuild.py --selftest` tests the part around `gh` against a stand-in program (it is part of `python3 -I site/build.py
-check`). **The workflow itself has not run on GitHub yet**: when the first run fails, its log says where.
+check`). When a run fails, its log says where: `gh run list`, `gh run view --log-failed`.
 
 ### When something does not work
 
@@ -167,7 +168,7 @@ check`). **The workflow itself has not run on GitHub yet**: when the first run f
 1. The security contact in `docs/SECURITY.md` is written for GitHub (private vulnerability reporting). On another host write what that host
    or you offer instead. The build and `release.py check` refuse to go on while a fill-in marker is in a document.
 2. Make the release (`release.py dist`), sign `SHA256SUMS` if you can (`gpg --detach-sign --armor SHA256SUMS`), upload the files. **Do not
-   put the 780 MB image on a static-pages host** (they have size limits): use the release feature of the code host or a server of your own,
+   put the image on a static-pages host** (they have size limits): use the release feature of the code host or a server of your own,
    and give its address as `--base-url`.
 3. Build the site with the real `--release` and `--base-url`, then `python3 -I site/build.py check`.
 4. Open the pages in a browser, in both languages, at a narrow width too.

@@ -7,12 +7,14 @@
                                                          ~/.config/privos-release/release.key, never into the tree) and writes what every
                                                          image needs to accept them: branding/update/release.pem and update.conf.
                                                          SOURCE: https://github.com/OWNER/REPO/releases
-    python3 -I tools/release.py dist IMAGE VERSION [--level N] [--no-sources] [--notes FILE]
+    python3 -I tools/release.py dist IMAGE VERSION [--level N] [--no-sources] [--notes FILE] [--sign-later]
                                                          ../dist/: the image as privos-VERSION-x86_64.img.zst, SHA256SUMS, the build tree
                                                          as privos-VERSION-build-tree.tar.zst and a copy of the source archives (sources/);
                                                          refuses when `check` or `image` (below) has findings. With IMAGE's update file
                                                          next to it (UPDATE=... of mkimage.sh) and a key: privos-VERSION-x86_64.update,
-                                                         UPDATE (what it is, with the lines of --notes) and UPDATE.sig (asks for the passphrase)
+                                                         UPDATE (what it is, with the lines of --notes) and UPDATE.sig (asks for the passphrase;
+                                                         --sign-later: `sign` does that, for somebody who does not want to wait for all of this)
+    python3 -I tools/release.py sign                     signs the UPDATE in ../dist/ (asks for the passphrase)
     python3 -I tools/release.py image IMAGE [--no-deep]  read-only scan of a disk image for the same private words and for the kernel
                                                          release of this PC (exit status 1: hits; labels and places are printed, never
                                                          the words). See "Scanning an image" below.
@@ -293,7 +295,7 @@ def tool():
     return m
 
 
-def write_update(update, version, notes, out, name, key=RELEASE_KEY, public=PUBLIC_KEY):
+def write_update(update, version, notes, out, name, key=RELEASE_KEY, public=PUBLIC_KEY, sign=True):
     """UPDATE and UPDATE.sig in the folder `out`, for the update file that lies there under `name` already -> an error or ''"""
     t = tool()
     build = subprocess.run(['unsquashfs', '-cat', update, 'usr/share/privos/build-epoch'], capture_output=True, text=True).stdout.strip()
@@ -304,9 +306,14 @@ def write_update(update, version, notes, out, name, key=RELEASE_KEY, public=PUBL
             return 'the notes may have 40 lines of at most 300 characters'
     except t.Stop as e:
         return str(e)
-    path = os.path.join(out, 'UPDATE')
-    with open(path, 'w', encoding='utf-8') as f:
+    with open(os.path.join(out, 'UPDATE'), 'w', encoding='utf-8') as f:
         f.write(text)
+    return sign_update(out, key, public) if sign else ''
+
+
+def sign_update(out, key=RELEASE_KEY, public=PUBLIC_KEY):
+    """UPDATE.sig for the UPDATE in the folder `out` -> an error or ''"""
+    t, path = tool(), os.path.join(out, 'UPDATE')
     print('signing UPDATE (the passphrase of the release key) ...', flush=True)
     if subprocess.run(['openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', key, '-in', path, '-out', path + '.sig']).returncode:
         return 'UPDATE could not be signed'
@@ -346,7 +353,32 @@ def differs(image, update):
         force_rmtree(scratch)
 
 
-def cmd_dist(image, version, level, with_sources, notes=()):
+def cmd_sign():
+    out = os.path.join(PROJ, 'dist')
+    if not os.path.isfile(os.path.join(out, 'UPDATE')):
+        print('release: there is no UPDATE in %s: `release.py dist` makes it' % out, file=sys.stderr)
+        return 2
+    why = sign_update(out)
+    if why:
+        print('release: ' + why, file=sys.stderr)
+        return 1
+    print('signed: ' + os.path.join(out, 'UPDATE.sig'))
+    return 0
+
+
+def pack_crates(folder, name, to):
+    """a folder of small Rust packages as one archive (a release on a code host has no folders); the same files give the same archive"""
+    with tarfile.open(to, 'w') as tf:
+        for f in sorted(os.listdir(folder)):
+            ti = tf.gettarinfo(os.path.join(folder, f), name + '/' + f)
+            ti.uid = ti.gid = ti.mtime = 0
+            ti.uname = ti.gname = ''
+            ti.mode = 0o644
+            with open(os.path.join(folder, f), 'rb') as g:
+                tf.addfile(ti, g)
+
+
+def cmd_dist(image, version, level, with_sources, notes=(), sign=True):
     if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._+-]*', version):
         print('release: the version may only have letters, digits and . _ + -', file=sys.stderr)
         return 2
@@ -368,7 +400,7 @@ def cmd_dist(image, version, level, with_sources, notes=()):
         print('release: ' + why, file=sys.stderr)
         return 1
     os.makedirs(out, exist_ok=True)
-    for n in names:
+    for n in names + (['sources'] if with_sources else []):
         if os.path.exists(os.path.join(out, n)):
             print('release: %s exists already; move the old release away first' % os.path.join(out, n), file=sys.stderr)
             return 2
@@ -411,21 +443,23 @@ def cmd_dist(image, version, level, with_sources, notes=()):
         dst = os.path.join(out, 'sources')
         os.makedirs(dst, exist_ok=True)
         n = 0
-        crates = [d + '/' + f for d in sorted(os.listdir(src)) if d.startswith('crates-') for f in sorted(os.listdir(os.path.join(src, d)))]      # (small pieces of Rust source, stage3 J)
-        for f in sorted(os.listdir(src)) + crates:
+        for f in sorted(os.listdir(src)):
             p = os.path.join(src, f)
-            if os.path.isfile(p) and not f.endswith(('.part', '.log')) and f not in ('md5sums',):
-                os.makedirs(os.path.dirname(os.path.join(dst, f)), exist_ok=True)
-                if not os.path.exists(os.path.join(dst, f)):
-                    subprocess.run(['cp', '--reflink=auto', p, os.path.join(dst, f)], check=True)
-                n += 1
-                sums.append((sha256(os.path.join(dst, f)), 'sources/' + f))
+            if os.path.isdir(p) and f.startswith('crates-'):         # (small pieces of Rust source, stage3 J and K)
+                f += '.tar'
+                pack_crates(p, f[:-4], os.path.join(dst, f))
+            elif os.path.isfile(p) and not f.endswith(('.part', '.log')) and f not in ('md5sums',):
+                subprocess.run(['cp', '--reflink=auto', p, os.path.join(dst, f)], check=True)
+            else:
+                continue
+            n += 1
+            sums.append((sha256(os.path.join(dst, f)), 'sources/' + f))
         print('%d source archives copied' % n)
     if update:
         there = os.path.join(out, base + '.update')
         subprocess.run(['cp', '--reflink=auto', update, there], check=True)
         sums.append((sha256(there), base + '.update'))
-        why = write_update(there, version, notes, out, base + '.update')
+        why = write_update(there, version, notes, out, base + '.update', sign=sign)
         if why:
             print('release: ' + why, file=sys.stderr)
             return 1
@@ -434,7 +468,10 @@ def cmd_dist(image, version, level, with_sources, notes=()):
             f.write('%s  %s\n' % (h, n))
     print('\n%s:' % out)
     for n in names:
-        print('  %-52s %8.1f MB' % (n, os.path.getsize(os.path.join(out, n)) / 1048576))
+        if os.path.exists(os.path.join(out, n)):
+            print('  %-52s %8.1f MB' % (n, os.path.getsize(os.path.join(out, n)) / 1048576))
+    if update and not sign:
+        print('Next: python3 -I %s sign   (asks for the passphrase of the release key)' % os.path.abspath(__file__))
     print('Next: gpg --detach-sign --armor %s/SHA256SUMS   (with your key), then upload.' % out)
     return 0
 
@@ -885,6 +922,8 @@ def main(argv):
         return cmd_image(argv[1], '--no-deep' not in argv[2:])
     if argv[0] == 'key' and len(argv) == 2:
         return cmd_key(argv[1])
+    if argv == ['sign']:
+        return cmd_sign()
     if argv[0] == 'dist' and len(argv) >= 3:
         level, notes = 19, []
         rest = argv[3:]
@@ -893,7 +932,7 @@ def main(argv):
         if '--notes' in rest:
             with open(rest[rest.index('--notes') + 1], encoding='utf-8') as f:
                 notes = [l.strip() for l in f if l.strip()]
-        return cmd_dist(argv[1], argv[2], level, '--no-sources' not in rest, notes)
+        return cmd_dist(argv[1], argv[2], level, '--no-sources' not in rest, notes, '--sign-later' not in rest)
     print(__doc__, file=sys.stderr)
     return 2
 

@@ -31,7 +31,7 @@ ColumnLayout {
         border.color: dd.open || head.containsMouse ? Theme.accent : Theme.edge
         border.width: 1
 
-        T { id: label; anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter } text: dd.currentLabel }
+        T { id: label; anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter } text: dd.currentLabel.trim() }
         T {
             anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
             text: dd.open ? "▴" : "▾"

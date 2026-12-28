@@ -150,15 +150,22 @@ class VM:
         return out.strip('\n').strip()
 
     def login_root(self, pw):
-        """First login (empty password -> forced password, in English; no language question). pw is a throwaway
+        """First login (empty password -> forced password, in English; no language question), or a later one. pw is a throwaway
         test password of the image copy."""
+        began = time.time()
+        new, later = r'[Nn]ew password|Neues Passwort', r'\n(?:Password|Passwort): ?$'
         self.buf = ''; self.send('root\r')
-        if self.expect(r'first start', 25):
-            self.first_start_text = self.clean()
-        if self.expect(r'[Nn]ew password|Neues Passwort', 25):
-            self.buf = ''; self.send(pw + '\r'); self.expect(r'Re-enter|erneut', 10)
+        if not self.expect(r'first start|%s|%s' % (new, later), 25) and re.search(r'(^|login:)\s*$', self.clean()):
+            self.buf = ''; self.send('root\r')                # (typed while the console was still being set up: it got lost)
+            self.expect(r'first start|%s|%s' % (new, later), 25)
+        if re.search(later, self.buf):                       # a later login. Many tests count on a system that has settled by now (login itself gives up after 60 seconds)
+            time.sleep(max(0, began + 30 - time.time()))
             self.buf = ''; self.send(pw + '\r')
-        elif self.expect(r'[Pp]assword:|Passwort:', 3):
+            return self.expect(r'root@privos:', 20)
+        if 'first start' in self.buf:
+            self.first_start_text = self.clean()
+        if self.expect(new, 25):
+            self.buf = ''; self.send(pw + '\r'); self.expect(r'Re-enter|erneut', 10)
             self.buf = ''; self.send(pw + '\r')
         return self.expect(r'root@privos:', 20)
 

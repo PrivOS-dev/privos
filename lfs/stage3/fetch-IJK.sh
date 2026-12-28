@@ -1,11 +1,11 @@
 #!/bin/bash
-# Downloads the sources of the groups I (the pixel font), J (what the graphics drivers need to be built) and K (xdg-desktop-portal, quirc) into
+# Downloads the sources of the groups I (the pixel font), J (what the graphics drivers need to be built) and K (xdg-desktop-portal, quirc, GotaTun) into
 # rootfs/sources. Files that are there already are skipped, and every file is compared with the pinned SHA-256 (*-sources.sha256).
-# The crates of J (small pieces of Rust source) are named by that list itself: crates-X/NAME-VERSION comes from static.crates.io.
+# The crates of J and K (small pieces of Rust source) are named by that list itself: crates-X/NAME-VERSION comes from static.crates.io.
 # Nothing is executed. One file is a finished program: cbindgen, which runs only inside the build.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source config.env
-here=$PWD/stage3 src=$LFS/sources; mkdir -p "$src/crates-bindgen" "$src/crates-mesa"
+here=$PWD/stage3 src=$LFS/sources; mkdir -p "$src/crates-bindgen" "$src/crates-mesa" "$src/crates-gotatun"
 bad=0
 get() {   # NAME ADDRESS
   if [ -s "$src/$1" ]; then return 0; fi
@@ -18,7 +18,7 @@ while read -r _ name; do
   case $name in crates-*) ;; *) continue ;; esac
   n=${name#*/}; n=${n%.crate}; n=${n%.tar.gz}
   get "$name" "https://static.crates.io/crates/${n%-*}/$n.crate"
-done < "$here/J-sources.sha256"
+done < <(cat "$here/J-sources.sha256" "$here/K-sources.sha256")
 if [ ! -s "$src/TerminessNerdFontMono-3.5.1-Bold.ttf" ]; then
   t=$(mktemp -d) && get Terminus-nerd-3.5.1.tar.xz "$(awk '$1 == "Terminus.tar.xz" {print $2}' "$here/I-sources.txt")" &&
     tar -xJf "$src/Terminus-nerd-3.5.1.tar.xz" -C "$t" TerminessNerdFontMono-Regular.ttf TerminessNerdFontMono-Bold.ttf LICENSE.txt &&

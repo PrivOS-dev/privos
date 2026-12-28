@@ -25,7 +25,7 @@ def in_force(r, want):
     conf = r.json('/var/lib/privos/spoof.json')
     r.run('settled')
     r.put('/run/privos/spoof.json', json.dumps(r.json('/run/privos/spoof.json') | {'told': True}))
-    r.put('/proc/privos_spoof', 'on=1\ncpuid=name\ntold=1\nram.kb=16288908\n')
+    r.put('/proc/privos_spoof', 'on=1\ncpuid=name\ntold=1\nram.kb=16300000\n')
     r.put('/proc/cpuinfo', '\n'.join(spooftest.CPUINFO % (i, 'AuthenticAMD', 25, 33, want['cpu'], 8, '') for i in range(16)))
     r.put('/proc/meminfo', 'MemTotal:       %d kB\n' % conf['ram']['kb'])
     for k, v in conf['board']['fields'].items():
@@ -118,7 +118,7 @@ Item {
     function field() { return seen(root, i => i.echoMode !== undefined); }
     function pass(what) { const f = field(); click(f); f.forceActiveFocus(); write(what); ev.keyClick(Qt.Key_Return, Qt.NoModifier, -1); }
     function is(a, b) { return JSON.stringify(a) === JSON.stringify(b) || JSON.stringify(a) + " is not " + JSON.stringify(b); }
-    readonly property var best: ({ cpu: "AMD Ryzen 7 5800X3D 8-Core Processor", gpu: "NVIDIA GeForce RTX 4070", ram: "16", numbers: "new", mac: "new" })
+    readonly property var best: ({ cpu: "AMD Ryzen 7 5700X 8-Core Processor", gpu: "NVIDIA GeForce RTX 4070", ram: "16", numbers: "new", mac: "new" })
     FlowRunner {
         id: runner
         say: () => JSON.stringify({ now: Object.assign({}, Spoof.now, { real: Object.keys(Spoof.real) }), message: Spoof.message, busy: Spoof.busy })
@@ -129,10 +129,10 @@ Item {
             { name: "... saved: the next start tries it", run: () => pass("right"), until: () => begins("Saved. It counts") && named("Restart ...") && !named("Try again"), check: () => is(Spoof.chosen.cpu, best.cpu) }
         ]
         readonly property var normal: [
-            { name: "the page shows the real hardware", until: () => begins("Off: programs see") && begins("Really: AMD Ryzen 7 5700X3D") && begins("Really: NVIDIA GeForce RTX 4070 SUPER") && begins("Really: 15.5 GB") },
+            { name: "the page shows the real hardware", until: () => begins("Off: programs see") && begins("Really: AMD Ryzen 7 5800X 8-Core") && begins("Really: NVIDIA GeForce RTX 4070 SUPER") && begins("Really: 15.5 GB") },
             { name: "... nothing is chosen, nothing to save", check: () => is([Object.keys(Spoof.chosen).length, !!named("Save"), !!named("Restart ...")], [0, false, false]) },
             { name: "the recommended values, with one click", run: () => click(named("Use the recommended values")), until: () => named("Save") && begins("NVIDIA GeForce RTX 4070   (recommended)") },
-            { name: "... a wrong password", run: () => pass("wrong"), until: () => begins("That is not root's password."), check: () => is([Object.keys(Spoof.chosen).length, !!begins("AMD Ryzen 7 5800X3D")], [0, true]) },
+            { name: "... a wrong password", run: () => pass("wrong"), until: () => begins("That is not root's password."), check: () => is([Object.keys(Spoof.chosen).length, !!begins("AMD Ryzen 7 5700X")], [0, true]) },
             { name: "... the right one: saved, a restart is needed", run: () => pass("right"), until: () => begins("Saved. It counts") && named("Restart ..."), check: () => is([Spoof.chosen.cpu, Spoof.chosen.gpu, Spoof.chosen.ram, Spoof.chosen.numbers, Spoof.chosen.mac], [best.cpu, best.gpu, best.ram, "new", "new"]) },
             { name: "... it says that it is not in force yet", until: () => begins("Chosen, but not in force yet") },
             { name: "one part back to the real one", run: () => click(begins("16 GB   (recommended)").parent), until: () => begins("the real one") && begins("8 GB") },

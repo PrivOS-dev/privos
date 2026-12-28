@@ -2,13 +2,17 @@
 """privos vpn handler (runs as root): a WireGuard VPN in front of Tor. One request per connection on /run/privos/vpn.sock; only the group
 "gatewayctl" (the desktop user) can connect. systemd starts one copy per connection: fd 0 is the connection. A request is one JSON line:
 
-  {"op": "status"}                            what is set and whether the tunnel is alive (no secrets)
+  {"op": "status"}                            what is set and how the tunnels are doing (no secrets)
   {"op": "key"}                               makes a new key pair, keeps the private half here, returns the public one
-  {"op": "set", "password": "<root's>", "name", "place", "endpoint", "port", "peer", "address", "dns", ["entry", "entry_place", "until", "key", "psk"]}
+  {"op": "set", "password": "<root's>", "name", "place", "endpoint", "port", "peer", "address", "dns", ["way", "hops", "daita", "until", "key", "psk"]}
                                               a VPN to use from now on (without "key": the pair of the last {"op": "key"}); switches it on
-  {"op": "server", "password", "name", "place", "endpoint", "port", "peer", ["entry", "entry_place", "dns"]}     another server of the same VPN
-                                              ("entry": the first one of two servers in a row; "endpoint" is its address then. "until": the day the account is paid to)
+  {"op": "server", "password", "name", "place", "endpoint", "port", "peer", ["way", "hops", "daita", "dns"]}     another server of the same VPN
   {"op": "on" | "off" | "forget", "password"}
+
+"name" and "endpoint" are those of the last server, or the only one. Several in a row are tunnels in tunnels: "way" is a list of the tunnels before the last one,
+{"endpoint", "port", "peer"}, the outermost first. "hops" names the servers before the last one: {"name", "place", "tunnel": the number of the one it is in, from 0}
+(two servers can share a tunnel: the first one hands on what comes to a port of the second one). "daita": true: the first tunnel is made by vpn-daita.
+"until": the day the account is paid to.
 
 Everything that changes something needs root's password: a program that runs as the desktop user could otherwise switch the VPN off, or put
 its own server there, without anybody noticing. This program never talks to the internet: `privos-vpn` (the user's side) asks Mullvad,
@@ -27,8 +31,11 @@ RUN = '/run/privos'
 CONF = '/etc/privos/vpn.conf'
 NEW_KEY = '/etc/privos/vpn-new.key'
 VPN_NET = '/usr/lib/privos/vpn-net'
-LINK = 'vpn0'
-FIELDS = ('ON', 'NAME', 'PLACE', 'ENTRY', 'ENTRY_PLACE', 'ENDPOINT', 'PORT', 'PEER', 'ADDRESS', 'DNS', 'UNTIL', 'KEY', 'PSK')
+DAITA = 'privos-daita.service'
+DAITA_STATE = '/run/privos-daita/state'
+MOST = 8                                                     # tunnels (vpn-net says why)
+USUAL_PORT = 51820
+FIELDS = ('ON', 'NAME', 'PLACE', 'HOPS', 'WAY', 'ENDPOINT', 'PORT', 'PEER', 'ADDRESS', 'DNS', 'DAITA', 'UNTIL', 'KEY', 'PSK')
 
 
 class Refuse(Exception):
@@ -95,23 +102,36 @@ def wg_key(v):
     return v
 
 
-def names(req, name, place, needed):
-    name, place = req.get(name) or '', req.get(place) or ''
-    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9._ -]{%d,60}' % needed, name) or name != name.strip():
+def names(o):
+    name, place = o.get('name') or '', o.get('place') or ''
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9._ -]{1,60}', name) or name != name.strip():
         raise Refuse('bad-name')
     if not isinstance(place, str) or len(place) > 60 or not (place == '' or place.isprintable()) or place != place.strip():
         raise Refuse('bad-name')
     return name, place
 
 
-def server(req):
-    name, place = names(req, 'name', 'place', 1)
-    entry, entry_place = names(req, 'entry', 'entry_place', 0)
-    port = req.get('port')
+def tunnel_of(o):
+    port = o.get('port')
     if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
         raise Refuse('bad-port')
-    c = {'NAME': name, 'PLACE': place, 'ENTRY': entry, 'ENTRY_PLACE': entry_place if entry else '', 'ENDPOINT': address(req.get('endpoint'), 'endpoint'), 'PORT': str(port),
-         'PEER': wg_key(req.get('peer'))}
+    return address(o.get('endpoint'), 'endpoint'), str(port), wg_key(o.get('peer'))
+
+
+def server(req):
+    name, place = names(req)
+    way, hops = req.get('way') or [], req.get('hops') or []
+    if not all(isinstance(l, list) and all(isinstance(o, dict) for o in l) for l in (way, hops)) or len(way) >= MOST or len(hops) >= 2 * MOST:
+        raise Refuse('bad-request')
+    way = [tunnel_of(o) for o in way + [req]]
+    if len({ip for ip, _, _ in way}) != len(way):
+        raise Refuse('bad-endpoint')                         # (the way to a server goes by its address: none can be there twice)
+    number = [o.get('tunnel') for o in hops] + [len(way) - 1]
+    if not all(type(n) is int for n in number) or sorted(set(number)) != list(range(len(way))) or number != sorted(number) or max(map(number.count, number)) > 2:
+        raise Refuse('bad-request')                          # (one or two servers in every tunnel, in their order)
+    endpoint, port, peer = way.pop()
+    c = {'NAME': name, 'PLACE': place, 'ENDPOINT': endpoint, 'PORT': port, 'PEER': peer, 'WAY': ' '.join(':'.join(t) for t in way),
+         'HOPS': json.dumps([[*names(o), o['tunnel']] for o in hops]) if hops else '', 'DAITA': 'yes' if req.get('daita') is True else ''}
     if req.get('dns'):
         c['DNS'] = address(req['dns'], 'dns')
     return c
@@ -164,9 +184,9 @@ def genl(s, family, cmd, version, payload, flags):
             return out
 
 
-def tunnel():
-    """-> {"handshake": unix time of the last one (0: never), "rx", "tx"}, or None when there is no tunnel"""
-    if not os.path.isdir('/sys/class/net/' + LINK):
+def tunnel(name):
+    """-> {"handshake": unix time of the last one (0: never), "rx", "tx"}, or None when there is no such tunnel"""
+    if not os.path.isdir('/sys/class/net/' + name):
         return None
     try:
         s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16)
@@ -183,7 +203,7 @@ def tunnel():
                 s2.settimeout(3)
                 s2.bind((0, 0))
                 r = {'handshake': 0, 'rx': 0, 'tx': 0}
-                for body in genl(s2, family, 0, 1, attr(2, LINK.encode() + b'\0'), 0x300):      # WG_CMD_GET_DEVICE
+                for body in genl(s2, family, 0, 1, attr(2, name.encode() + b'\0'), 0x300):      # WG_CMD_GET_DEVICE
                     for t, v in attrs(body):
                         if t != 8:                                           # WGDEVICE_A_PEERS
                             continue
@@ -201,14 +221,36 @@ def tunnel():
         return None
 
 
+def daita():
+    """how vpn-daita is doing: {"what": "asking" (the server, for DAITA), "on", "silent" (the server), "refused" (by the server), "broken", "handshake", "rx", "tx", "extra": bytes
+    that are only there because of DAITA}"""
+    try:
+        o = json.loads(read(DAITA_STATE))
+        return {'what': str(o['what'])[:20], **{k: int(o[k]) for k in ('handshake', 'rx', 'tx', 'extra')}}
+    except (ValueError, KeyError, TypeError):
+        return {'what': 'asking', 'handshake': 0, 'rx': 0, 'tx': 0, 'extra': 0}
+
+
 def status():
     c = config()
-    r = {'ok': True, 'mode': read(RUN + '/mode'), 'set': bool(c.get('KEY')), 'on': c.get('ON') == 'yes', 'now': int(time.time()),
-         'name': c.get('NAME', ''), 'place': c.get('PLACE', ''), 'endpoint': c.get('ENDPOINT', ''), 'port': int(c.get('PORT') or 0),
-         'address': c.get('ADDRESS', ''), 'dns': c.get('DNS', ''), 'entry': c.get('ENTRY', ''), 'entry_place': c.get('ENTRY_PLACE', ''), 'until': c.get('UNTIL', '')}
-    t = tunnel() if r['on'] else None
-    r['tunnel'] = t is not None
-    r.update(t or {'handshake': 0, 'rx': 0, 'tx': 0})
+    way = [t.split(':') for t in c.get('WAY', '').split()] + [[c.get('ENDPOINT', ''), c.get('PORT', '')]]
+    try:
+        hops = [{'name': str(name), 'place': str(place), 'tunnel': int(n)} for name, place, n in json.loads(c.get('HOPS') or '[]')]
+    except (ValueError, TypeError):
+        hops = []
+    on, port = c.get('ON') == 'yes', int(way[0][1]) if way[0][1].isdigit() else 0
+    alone = not hops or [h['tunnel'] for h in hops].count(0) + (len(way) == 1) == 1
+    r = {'ok': True, 'mode': read(RUN + '/mode'), 'set': bool(c.get('KEY')), 'on': on, 'now': int(time.time()), 'name': c.get('NAME', ''), 'place': c.get('PLACE', ''),
+         'endpoint': way[0][0], 'port': port,                # (the one this computer speaks to)
+         'chosen_port': port if alone and port != USUAL_PORT else 0,         # (otherwise it is the usual one, or the one that belongs to the second server)
+         'address': c.get('ADDRESS', ''), 'dns': c.get('DNS', ''), 'hops': hops, 'until': c.get('UNTIL', ''), 'daita': 'off' if c.get('DAITA') else '', 'extra': 0}
+    names = ['vpn%d' % i for i in range(1, len(way))] + ['vpn0']
+    tunnels = [daita() if i == 0 and c.get('DAITA') else tunnel(name) for i, name in enumerate(names) if on]
+    if on and c.get('DAITA'):
+        r['daita'], r['extra'] = tunnels[0]['what'], tunnels[0]['extra']
+    r['tunnel'] = on and os.path.isdir('/sys/class/net/vpn0')
+    r['tunnels'] = [t['handshake'] if t else 0 for t in tunnels]             # (when each of them last heard from its server, the outermost first)
+    r.update({k: tunnels[-1][k] if on and tunnels[-1] else 0 for k in ('handshake', 'rx', 'tx')})
     return r
 
 
@@ -218,10 +260,14 @@ def load_rules():
 
 
 def load_tunnel():
-    """the tunnel as /etc/privos/vpn.conf says, from nothing: never the old key with the new server"""
-    subprocess.run(['/usr/sbin/ip', 'link', 'del', LINK], capture_output=True, timeout=20)
+    """the tunnels as /etc/privos/vpn.conf says, from nothing: never the old key with the new server"""
+    run('/usr/bin/systemctl', 'stop', DAITA)
+    for _, name in socket.if_nameindex():
+        if re.fullmatch(r'vpn\d+', name):
+            subprocess.run(['/usr/sbin/ip', 'link', 'del', name], capture_output=True, timeout=20)
     run(VPN_NET, 'network')
     run('/usr/bin/networkctl', 'reload')
+    run('/usr/bin/systemctl', '--no-block', 'start', DAITA)                  # (without DAITA there are no settings for it, and nothing starts)
 
 
 def apply(on):
@@ -292,7 +338,7 @@ def main():
         if not peer_ok(conn):
             raise Refuse('forbidden')
         data = b''
-        while b'\n' not in data and len(data) < 8192:
+        while b'\n' not in data and len(data) < 32768:
             chunk = conn.recv(4096)
             if not chunk:
                 break

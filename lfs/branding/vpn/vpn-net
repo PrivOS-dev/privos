@@ -2,14 +2,19 @@
 # privos vpn-net - the one place that knows how the firewall and the network look, with and without the VPN in front of Tor.
 #   vpn-net rules     prints the rules of the kill switch, for `nft -f`
 #   vpn-net load      the same into the kernel, with the apps that run right now, in one step: there is no moment without a kill switch
-#   vpn-net network   writes what systemd-networkd needs for the tunnel "vpn0", or takes it away
+#   vpn-net network   writes what systemd-networkd needs for the tunnels, or takes it away
 # Used by netmode (at every boot, before anything is online) and vpn-handler (Settings, privos-vpn).
 #
 # The settings are in /etc/privos/vpn.conf (KEY=value, root only), written by vpn-handler, which checks every value; they are checked
 # again here. A file that says ON=yes and is not complete lets NOTHING out: a broken VPN must not turn into "no VPN".
 #
-# With the VPN on, only its encrypted packets (they carry the mark 0x5056, which only root can set) leave through the network card, to
-# one address and one port; everything else has to go into the tunnel: Tor, and the apps that use the VPN instead of Tor.
+# With the VPN on, only its encrypted packets leave through the network card, to one address and one port; everything else has to go into the
+# tunnel "vpn0": Tor, and the apps that use the VPN instead of Tor.
+#
+# Several servers in a row are tunnels in tunnels: vpn1 goes out through the network card, vpn2 goes through vpn1, and so on. The last one is always
+# vpn0, and it is the only one that anything but the next tunnel may use. The packets of the tunnels carry marks, which only root can set: 0x5056 those
+# of the first one, 0x5102, 0x5103 ... the others. With DAITA the first tunnel is not made by the kernel but by a program without any rights
+# (vpn-daita, the user 106): its packets are known by that user.
 set -eu
 R=${PRIVOS_ROOT:-}                                    # (the build and tools/vpntest.py check the rules in a folder of their own)
 CONF=$R/etc/privos/vpn.conf
@@ -23,21 +28,63 @@ get() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n 1; }
 is() { printf '%s\n' "$2" | grep -qxE "$1"; }
 IP='((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])'
 WGKEY='[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]='
+MOST=8                                                # tunnels: each takes 60 bytes from the size of a packet, and doubles the memory that the kernel needs
+                                                      # for one, nearly every time: 64 KB in the eighth, a megabyte in the fourteenth
 
-on=no; good=no
+on=no; good=no; daita=no; n=0
 if [ "$(get ON)" = yes ]; then
-  on=yes
-  endpoint=$(get ENDPOINT); port=$(get PORT); address=$(get ADDRESS); peer=$(get PEER); key=$(get KEY); psk=$(get PSK); dns=$(get DNS)
-  if is "$IP" "$endpoint" && is "$IP" "$address" && is '[1-9][0-9]{0,4}' "$port" && [ "$port" -le 65535 ] &&
-     is "$WGKEY" "$peer" && is "$WGKEY" "$key" && { [ -z "$psk" ] || is "$WGKEY" "$psk"; } && { [ -z "$dns" ] || is "$IP" "$dns"; }; then good=yes; fi
+  on=yes; good=yes
+  address=$(get ADDRESS); key=$(get KEY); psk=$(get PSK); dns=$(get DNS)
+  if [ "$(get DAITA)" = yes ]; then daita=yes; fi
+  is "$IP" "$address" && is "$WGKEY" "$key" && { [ -z "$psk" ] || is "$WGKEY" "$psk"; } && { [ -z "$dns" ] || is "$IP" "$dns"; } || good=no
+  way="$(get WAY) $(get ENDPOINT):$(get PORT):$(get PEER)"              # the tunnels, the outermost one first
+  for t in $way; do
+    n=$((n + 1)); port=${t#*:}; port=${port%%:*}
+    is "$IP:[1-9][0-9]{0,4}:$WGKEY" "$t" && [ "$port" -le 65535 ] || good=no
+  done
+  [ "$n" -le "$MOST" ] && [ -z "$(printf '%s\n' $way | cut -d: -f1 | sort | uniq -d)" ] || good=no     # (no address twice: the way goes by address)
 fi
 
+# calls $1 for every tunnel, the outermost one first, with: its number, device, address, port, key, the device before it, the address of the one after it
+each() {
+  what=$1; i=0; before=
+  set -- $way
+  while [ $# -gt 0 ]; do
+    i=$((i + 1)); dev=vpn$i; next=${2-}; rest=${1#*:}
+    if [ $# = 1 ]; then dev=vpn0; fi
+    "$what" "$i" "$dev" "${1%%:*}" "${rest%%:*}" "${1##*:}" "$before" "${next%%:*}"
+    before=$dev; shift
+  done
+}
+mark() { if [ "$1" = 1 ]; then echo 0x5056; else printf '0x%x\n' $((0x5100 + $1)); fi; }
+
+# the packets of a tunnel: to its server, and nowhere but through the tunnel before it; those of the first one: through a network card
+rule() {
+  who="meta mark $(mark "$1")"; through="\"$6\""
+  if [ "$1" = 1 ]; then
+    through='!= "vpn*"'
+    if [ "$daita" = yes ]; then
+      who='meta skuid 106'
+      echo "    oifname \"$2\" $who ip daddr 10.64.0.1 tcp dport 1337 accept   # it asks the server for DAITA"
+    fi
+  fi
+  echo "    oifname $through $who ip daddr $3 udp dport $4 accept"
+}
+
 rules() {
-  if [ "$on$good" = yesyes ]; then
-    if [ -n "$dns" ]; then sed '/#NODNS$/d' "$RULES"; else sed '/#DNS$/d' "$RULES"; fi |          # (without a name server of its own: Tor looks names up)
-      sed -e '/#NOVPN$/d' -e "s/@VPN_IP@/$endpoint/; s/@VPN_PORT@/$port/; s/@VPN_DNS@/$dns/; s/@VPN_ADDRESS@/$address/g"
-  elif [ "$on" = yes ]; then sed -e '/#NOVPN$/d; /#DNS$/d; /#NODNS$/d; /@VPN_[A-Z]*@/d' -e '/meta nfproto ipv4 accept   #VPN$/d' "$RULES"
-  else sed '/#VPN$/d; /#DNS$/d; /#NODNS$/d' "$RULES"; fi | sed -E 's/ +#(NO)?(VPN|DNS)$//'
+  if [ "$on" = no ]; then without='#(VPN|DNS|NODNS|DAITA)$'
+  elif [ "$good" = no ]; then
+    without='#(NOVPN|DNS|NODNS|DAITA)$|@VPN_[A-Z]*@|meta nfproto ipv4 accept   #VPN$'
+    address=; dns=                                    # (whatever stands there does not get near the rules)
+  else
+    without='#(NOVPN'
+    if [ -n "$dns" ]; then without="$without|NODNS"; else without="$without|DNS"; fi          # (without a name server of its own: Tor looks names up)
+    if [ "$daita" = no ]; then without="$without|DAITA"; fi
+    without="$without)\$"
+  fi
+  grep -vE "$without" "$RULES" | while IFS= read -r line; do
+    case $line in *@VPN_TUNNELS@*) each rule ;; *) printf '%s\n' "$line" ;; esac
+  done | sed -E -e 's/ +#(VPN|NOVPN|DNS|NODNS|DAITA)$//' -e "s/@VPN_DNS@/${dns-}/; s/@VPN_ADDRESS@/${address-}/g"
 }
 
 load() {
@@ -53,82 +100,91 @@ load() {
   printf '%s\n' "$text" > "$LOADED.new"; chmod 644 "$LOADED.new"; mv "$LOADED.new" "$LOADED"
 }
 
-network() {
-  mkdir -p "$NET" "$R/run/privos"
-  rm -f "$NET/20-privos-vpn.netdev" "$NET/20-privos-vpn.network" "$KEYS/key" "$KEYS/psk"
-  if [ "$on" = no ]; then rm -f "$INFO"; return; fi
-  if [ "$good" = no ]; then echo broken > "$INFO"; echo "vpn-net: /etc/privos/vpn.conf is not complete: nothing gets out" >&2; return; fi
-  # the keys: a file only root and systemd-networkd can read, in memory
-  mkdir -p "$KEYS"; chmod 750 "$KEYS"
-  ( umask 077; printf '%s\n' "$key" > "$KEYS/key"; [ -z "$psk" ] || printf '%s\n' "$psk" > "$KEYS/psk" )
-  if [ -z "$R" ]; then chgrp -R systemd-network "$KEYS"; fi
-  chmod 640 "$KEYS"/*
-  cat > "$NET/20-privos-vpn.netdev" <<EOT
+# Routes: what comes from an app that uses the VPN (mark 0x5001) goes into the last tunnel, whatever its address. The way to the first server and to what
+# is on the local network stays the normal one (the table "main", without its default route), the way to every other server is the tunnel before it, and
+# everything else goes into the last one. (By address, not by mark: the answers of the servers have to pass the kernel's check of the way back, and they
+# carry no mark.)
+policy() {   # priority, table, the rest
+  printf '\n[RoutingPolicyRule]\nFamily=ipv4\nPriority=%s\nTable=%s\n' "$1" "$2"
+  shift 2; if [ $# -gt 0 ]; then printf '%s\n' "$@"; fi
+}
+tunnel() {
+  file=$NET/20-privos-$2; table=$((5100 + $1)); inside=$7/32
+  if [ "$2" = vpn0 ]; then table=5056; inside=0.0.0.0/0; fi
+  own=$daita; if [ "$1" != 1 ]; then own=no; fi
+  if [ "$own" = yes ]; then
+    # only the device: what goes into it and comes out of it is the work of vpn-daita, which gets these settings from systemd. (Its size stands in the
+    # other file: systemd-networkd does not know it here, for this kind)
+    ( umask 077; echo "$2 $3 $4 $5 $key $inside" > "$KEYS/daita" )
+    printf '[NetDev]\nName=%s\nKind=tun\n\n[Tun]\nUser=privos-vpn\n' "$2" > "$file.netdev"
+  else
+    cat > "$file.netdev" <<EOT
 [NetDev]
-Name=vpn0
+Name=$2
 Kind=wireguard
-MTUBytes=1380
+MTUBytes=$((1440 - 60 * $1))
 
 [WireGuard]
 PrivateKeyFile=/run/privos-vpn/key
-FirewallMark=0x5056
+FirewallMark=$(mark "$1")
 
 [WireGuardPeer]
-PublicKey=$peer
-$([ -z "$psk" ] || echo PresharedKeyFile=/run/privos-vpn/psk)
-AllowedIPs=0.0.0.0/0
-Endpoint=$endpoint:$port
+PublicKey=$5
+$(if [ -n "$psk" ] && [ "$2" = vpn0 ]; then echo PresharedKeyFile=/run/privos-vpn/psk; fi)
+AllowedIPs=$inside
+Endpoint=$3:$4
 PersistentKeepalive=25
 EOT
-  # Routes: what comes from an app that uses the VPN (mark 0x5001) goes into the tunnel, whatever its address. The way to the VPN server and to
-  # what is on the local network stays the normal one (the table "main", without its default route), everything else goes into the tunnel.
-  # (By address, not by mark: the answers of the server have to pass the kernel's check of the way back, and they carry no mark.)
-  cat > "$NET/20-privos-vpn.network" <<EOT
+  fi
+  {
+    cat <<EOT
 [Match]
-Name=vpn0
+Name=$2
 
 [Link]
 RequiredForOnline=no
+$(if [ "$own" = yes ]; then echo MTUBytes=1380; fi)
 
 [Network]
 Address=$address/32
+ConfigureWithoutCarrier=yes
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 DHCP=no
 LLMNR=no
 MulticastDNS=no
-# apps that use the VPN ask 127.0.0.1 for names like everybody; the firewall sends that to the name server of the VPN
-IPv4RouteLocalnet=yes
-
-[Route]
-Destination=0.0.0.0/0
-Table=5056
-
-[RoutingPolicyRule]
-Family=ipv4
-FirewallMark=0x5001
-Table=5056
-Priority=70
-
-[RoutingPolicyRule]
-Family=ipv4
-To=$endpoint/32
-Table=main
-Priority=80
-
-[RoutingPolicyRule]
-Family=ipv4
-Table=main
-SuppressPrefixLength=0
-Priority=90
-
-[RoutingPolicyRule]
-Family=ipv4
-Table=5056
-Priority=100
 EOT
+    # apps that use the VPN ask 127.0.0.1 for names like everybody; the firewall sends that to the name server of the VPN
+    if [ "$2" = vpn0 ]; then echo IPv4RouteLocalnet=yes; fi
+    # the service that vpn-daita asks has the same address in every tunnel: here its answers do not come the way that this address has for the others
+    if [ "$own" = yes ] && [ "$2" != vpn0 ]; then echo IPv4ReversePathFilter=loose; fi
+    printf '\n[Route]\nDestination=%s\nTable=%s\n' "$inside" "$table"
+    if [ "$own" = yes ]; then
+      if [ "$2" != vpn0 ]; then printf '\n[Route]\nDestination=10.64.0.1/32\nTable=%s\n' "$table"; fi
+      policy 75 "$table" User=106 To=10.64.0.1/32
+    fi
+    if [ "$1" = 1 ]; then policy 80 main "To=$3/32"; fi
+    if [ "$2" = vpn0 ]; then
+      policy 70 5056 FirewallMark=0x5001
+      policy 90 main SuppressPrefixLength=0
+      policy 100 5056
+    else policy 80 "$table" "To=$inside"; fi
+  } > "$file.network"
+}
+
+network() {
+  mkdir -p "$NET" "$R/run/privos"
+  rm -f "$NET"/20-privos-vpn* "$KEYS/key" "$KEYS/psk" "$KEYS/daita"
+  if [ "$on" = no ]; then rm -f "$INFO"; return; fi
+  if [ "$good" = no ]; then echo broken > "$INFO"; echo "vpn-net: /etc/privos/vpn.conf is not complete: nothing gets out" >&2; return; fi
+  # the keys: files only root and systemd-networkd can read, in memory
+  mkdir -p "$KEYS"; chmod 750 "$KEYS"
+  ( umask 077; printf '%s\n' "$key" > "$KEYS/key"; [ -z "$psk" ] || printf '%s\n' "$psk" > "$KEYS/psk" )
+  if [ -z "$R" ]; then chgrp -R systemd-network "$KEYS"; fi
+  chmod 640 "$KEYS"/*
+  each tunnel
   printf 'on\n%s\n%s\n' "$(get NAME)" "$(get PLACE)" > "$INFO"
-  chmod 644 "$INFO" "$NET/20-privos-vpn.netdev" "$NET/20-privos-vpn.network"
+  chmod 644 "$INFO" "$NET"/20-privos-vpn*
 }
 
 case "$*" in

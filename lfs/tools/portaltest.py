@@ -515,7 +515,7 @@ def vm(img, out):
         check('Return gives it the file', ok and r['files'][0][1] == 'the chosen one' and r['files'][0][0].startswith(('/run/user/1000/doc/', '/run/flatpak/doc/')) and r['files'][0][0].endswith('/a-chosen.txt') and r['filter'][0] == 'Text', r)
         check('... this one and no other; it may change it', ok and r['another'] in ('FileNotFoundError', 'PermissionError') and r['write'] == ['written'] and 'the chosen one and more' in d.run('cat /home/user/a-chosen.txt', show=False), r)
         check('... and the window is gone', until(lambda: window('PrivOS Choose') is None, 5))
-        docs = lambda: d.user('flatpak document-list %s' % APP, show=False)
+        docs = lambda: d.user('flatpak document-list %s | cat' % APP, show=False)          # (in a narrow terminal it leaves columns out)
         o = docs()
         d.user('flatpak document-unexport /home/user/a-chosen.txt', show=False)
         check('the app keeps it: one can see that, and take it back (docs/FLATPAK.md)', '/home/user/a-chosen.txt' in o and 'a-chosen' not in docs(), (o, docs()))
