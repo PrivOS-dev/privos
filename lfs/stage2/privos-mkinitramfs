@@ -1,0 +1,304 @@
+#!/usr/bin/python3 -I
+"""privos-mkinitramfs - builds the PrivOS initramfs and the early CPU microcode image.
+
+    privos-mkinitramfs [--root DIR] [--kver VERSION] [--output FILE] [--ucode FILE] [--no-modules]
+
+  --root DIR      the system to take binaries, libraries and modules from (default: /)
+  --kver VERSION  kernel release (default: the newest directory in DIR/usr/lib/modules)
+  --output FILE   initramfs (default: DIR/boot/initramfs-privos.img), a zstd-compressed newc cpio archive
+  --ucode FILE    early microcode (default: DIR/boot/ucode.img): an uncompressed cpio that GRUB loads *before* the
+                  initramfs; the kernel finds kernel/x86/microcode/{AuthenticAMD,GenuineIntel}.bin in it and patches
+                  the CPU before anything else runs. An empty archive when no microcode is installed.
+
+The initramfs has a bash script as /init (stage2/initramfs-init), the few programs it needs (with their libraries,
+found by reading the ELF headers: no ldd, nothing is executed), the keyboard layouts of the installer, and the modules
+for the rarer disk controllers, keyboards and filesystems (lists in /usr/lib/privos/initramfs/*.list). Everything is read from DIR; nothing outside DIR is touched
+except the two output files. Output is reproducible (fixed time stamps, sorted names)."""
+import argparse
+import os
+import re
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+SHARE = 'usr/lib/privos/initramfs'
+MTIME = int(os.environ.get('SOURCE_DATE_EPOCH', '1735689600'))        # 2025-01-01
+
+
+class Cpio:
+    """newc cpio writer. Paths are relative to the archive root, parents are created on demand."""
+
+    def __init__(self):
+        self.out = bytearray()
+        self.ino = 0
+        self.seen = {}
+
+    def _entry(self, name, mode, data=b'', rdev=(0, 0), nlink=1):
+        self.ino += 1
+        namez = name.encode() + b'\0'
+        fields = (self.ino, mode, 0, 0, nlink, MTIME, len(data), 0, 0, rdev[0], rdev[1], len(namez), 0)
+        self.out += ('070701' + ''.join('%08X' % v for v in fields)).encode() + namez
+        self.out += b'\0' * (-(110 + len(namez)) % 4)
+        self.out += data
+        self.out += b'\0' * (-len(data) % 4)
+
+    def _parents(self, path):
+        parts = path.split('/')[:-1]
+        for i in range(1, len(parts) + 1):
+            d = '/'.join(parts[:i])
+            if d not in self.seen:
+                self.seen[d] = 'dir'
+                self._entry(d, stat.S_IFDIR | 0o755, nlink=2)
+
+    def has(self, path): return path in self.seen
+
+    def mkdir(self, path, mode=0o755):
+        if path in self.seen: return
+        self._parents(path)
+        self.seen[path] = 'dir'
+        self._entry(path, stat.S_IFDIR | mode, nlink=2)
+
+    def file(self, path, data, mode=0o644):
+        if path in self.seen: return
+        self._parents(path)
+        self.seen[path] = 'file'
+        self._entry(path, stat.S_IFREG | mode, data)
+
+    def symlink(self, path, target):
+        if path in self.seen: return
+        self._parents(path)
+        self.seen[path] = 'link'
+        self._entry(path, stat.S_IFLNK | 0o777, target.encode())
+
+    def node(self, path, kind, major, minor, mode=0o600):
+        self._parents(path)
+        self.seen[path] = 'node'
+        self._entry(path, kind | mode, rdev=(major, minor))
+
+    def finish(self):
+        self._entry('TRAILER!!!', 0)
+        self.out += b'\0' * (-len(self.out) % 512)
+        return bytes(self.out)
+
+
+def elf_needed(data):
+    """(interpreter or None, [DT_NEEDED sonames]) of an ELF64 x86-64 file; ([], None) for anything else."""
+    if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+        return None, []
+    e_phoff, = struct.unpack_from('<Q', data, 32)
+    e_phentsize, e_phnum = struct.unpack_from('<HH', data, 54)
+    loads, dyn, interp = [], None, None
+    for i in range(e_phnum):
+        p_type, _fl, p_off, p_vaddr, _pa, p_filesz, _ms, _al = struct.unpack_from('<IIQQQQQQ', data, e_phoff + i * e_phentsize)
+        if p_type == 1: loads.append((p_vaddr, p_off, p_filesz))
+        elif p_type == 2: dyn = (p_off, p_filesz)
+        elif p_type == 3: interp = data[p_off:p_off + p_filesz].split(b'\0')[0].decode()
+    if dyn is None:
+        return interp, []
+    needed, strtab = [], None
+    for off in range(dyn[0], dyn[0] + dyn[1], 16):
+        tag, val = struct.unpack_from('<qQ', data, off)
+        if tag == 0: break
+        if tag == 1: needed.append(val)
+        elif tag == 5: strtab = val
+    if strtab is None:
+        return interp, []
+    for v, o, sz in loads:                      # virtual address of the string table -> file offset
+        if v <= strtab < v + sz:
+            strtab = strtab - v + o
+            break
+    names = []
+    for n in needed:
+        end = data.index(b'\0', strtab + n)
+        names.append(data[strtab + n:end].decode())
+    return interp, names
+
+
+def strip_elf(data):
+    """Debug and symbol tables are useless in an initramfs (the build tree is not stripped yet); the images'
+    own files already are, then strip changes nothing."""
+    tool = next((os.path.join(d, 'strip') for d in ('/usr/bin', '/usr/local/bin') if os.access(os.path.join(d, 'strip'), os.X_OK)), None)
+    if tool is None:
+        return data
+    with tempfile.NamedTemporaryFile() as t:
+        t.write(data); t.flush()
+        if subprocess.run([tool, '--strip-unneeded', t.name], stderr=subprocess.DEVNULL).returncode != 0:
+            return data
+        return open(t.name, 'rb').read()
+
+
+class Builder:
+    def __init__(self, root):
+        self.root = root.rstrip('/') or '/'
+        self.cpio = Cpio()
+        self.libdirs = ['usr/lib', 'usr/lib64', 'lib', 'lib64']
+        self.done = set()
+
+    def real(self, rel):
+        return os.path.join(self.root, rel)
+
+    def add(self, rel, dest=None):
+        """Add the file or symlink chain root/rel to the archive (a library keeps its symlink names)."""
+        rel = rel.lstrip('/')
+        full = self.real(rel)
+        parent_real = os.path.realpath(os.path.dirname(full))               # lib -> usr/lib etc.
+        p = os.path.join(parent_real, os.path.basename(full))
+        prel = os.path.relpath(p, self.root) if dest is None else dest
+        if prel in self.done: return
+        self.done.add(prel)
+        if os.path.islink(p):
+            tgt = os.readlink(p)
+            self.cpio.symlink(prel, tgt)
+            nxt = os.path.join(self.root, tgt.lstrip('/')) if tgt.startswith('/') else os.path.join(parent_real, tgt)
+            self.add(os.path.relpath(os.path.normpath(nxt), self.root))
+            return
+        if not os.path.exists(p):
+            raise SystemExit('privos-mkinitramfs: %s does not exist in %s' % (rel, self.root))
+        data = open(p, 'rb').read()
+        mode = stat.S_IMODE(os.stat(p).st_mode) | (0o111 if os.access(p, os.X_OK) else 0)
+        interp, needed = elf_needed(data)
+        if data[:4] == b'\x7fELF':
+            data = strip_elf(data)
+        self.cpio.file(prel, data, mode & 0o755)
+        if interp: self.add(interp)
+        for soname in needed:
+            for d in self.libdirs:
+                if os.path.lexists(self.real(d + '/' + soname)):
+                    self.add(d + '/' + soname)
+                    break
+            else:
+                raise SystemExit('privos-mkinitramfs: %s needs %s, not found' % (rel, soname))
+
+    def program(self, name):
+        optional = name.startswith('?')                  # "?name" in programs.list: taken along when it is installed (cryptsetup)
+        name = name.lstrip('?')
+        for d in ('usr/bin', 'usr/sbin'):
+            if os.path.lexists(self.real(d + '/' + name)):
+                self.add(d + '/' + name)
+                return
+        if optional:
+            return
+        raise SystemExit('privos-mkinitramfs: program %s not found in %s/usr/{bin,sbin}' % (name, self.root))
+
+
+def read_list(path):
+    out = []
+    for line in open(path, encoding='utf-8'):
+        line = line.split('#', 1)[0].strip()
+        if line: out.append(line)
+    return out
+
+
+def module_set(root, kver, patterns):
+    """Modules (relative to the kernel's module directory) that match one of the regular expressions, plus all
+    modules they depend on (from modules.dep)."""
+    kdir = os.path.join(root, 'usr/lib/modules', kver)
+    deps = {}
+    for line in open(os.path.join(kdir, 'modules.dep'), encoding='utf-8'):
+        name, _, rest = line.rstrip('\n').partition(':')
+        deps[name] = rest.split()
+    rx = [re.compile(p) for p in patterns]
+    want = [m for m in deps if any(r.search(m) for r in rx)]
+    out, todo = set(), list(want)
+    while todo:
+        m = todo.pop()
+        if m in out: continue
+        out.add(m)
+        todo.extend(deps.get(m, []))
+    return kdir, sorted(out)
+
+
+def build_microcode(root):
+    """cpio (uncompressed) with the CPU microcode, or None when there is none."""
+    fw = os.path.join(root, 'usr/lib/firmware')
+    amd = sorted(f for f in (os.listdir(fw + '/amd-ucode') if os.path.isdir(fw + '/amd-ucode') else [])
+                 if f.startswith('microcode_amd') and f.endswith('.bin'))
+    intel = sorted(os.listdir(fw + '/intel-ucode')) if os.path.isdir(fw + '/intel-ucode') else []
+    if not amd and not intel:
+        return None
+    c = Cpio()
+    c.mkdir('kernel'); c.mkdir('kernel/x86'); c.mkdir('kernel/x86/microcode')
+    if amd:        # one container: all family files back to back
+        c.file('kernel/x86/microcode/AuthenticAMD.bin', b''.join(open('%s/amd-ucode/%s' % (fw, f), 'rb').read() for f in amd))
+    if intel:
+        c.file('kernel/x86/microcode/GenuineIntel.bin', b''.join(open('%s/intel-ucode/%s' % (fw, f), 'rb').read() for f in intel))
+    return c.finish()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--root', default='/')
+    ap.add_argument('--kver')
+    ap.add_argument('--output')
+    ap.add_argument('--ucode')
+    ap.add_argument('--no-modules', action='store_true')
+    a = ap.parse_args()
+    root = os.path.abspath(a.root)
+    out = a.output or os.path.join(root, 'boot/initramfs-privos.img')
+    ucode = a.ucode or os.path.join(root, 'boot/ucode.img')
+    mdir = os.path.join(root, 'usr/lib/modules')
+    kver = a.kver or (sorted(os.listdir(mdir))[-1] if os.path.isdir(mdir) and os.listdir(mdir) else None)
+    share = os.path.join(root, SHARE)
+
+    b = Builder(root)
+    c = b.cpio
+    # the layout of the real system: bin/sbin/lib are symlinks into usr, lib64 holds the loader links
+    for d in ('dev', 'proc', 'sys', 'run', 'newroot', 'tmp', 'etc', 'usr', 'usr/bin', 'usr/sbin', 'usr/lib'):
+        c.mkdir(d)
+    for link in ('bin', 'sbin', 'lib'):
+        if os.path.islink(b.real(link)): c.symlink(link, os.readlink(b.real(link)))
+        else: c.symlink(link, 'usr/' + ('lib' if link == 'lib' else link))
+    c.node('dev/console', stat.S_IFCHR, 5, 1)
+    c.node('dev/null', stat.S_IFCHR, 1, 3, 0o666)
+    c.file('init', open(os.path.join(share, 'init'), 'rb').read(), 0o755)
+    c.file('etc/initrd-release', b'NAME=PrivOS initramfs\n')
+    for prog in read_list(os.path.join(share, 'programs.list')):
+        b.program(prog)
+    maps = os.path.join(share, 'keymaps')
+    for n in sorted(os.listdir(maps)) if os.path.isdir(maps) else []:           # (privos-unlock --keymap: a passphrase is typed on the keyboard it was chosen with)
+        c.file(SHARE + '/keymaps/' + n, open(os.path.join(maps, n), 'rb').read())
+    for lnk in ('lib64/ld-linux-x86-64.so.2', 'lib64/ld-lsb-x86-64.so.3'):     # loader names binaries are linked against
+        if os.path.lexists(b.real(lnk)): b.add(lnk)
+
+    nmods = 0
+    if kver and not a.no_modules and os.path.exists(os.path.join(mdir, kver, 'modules.dep')):
+        kdir, mods = module_set(root, kver, read_list(os.path.join(share, 'modules.list')))
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = os.path.join(tmp, 'usr/lib/modules', kver)
+            os.makedirs(tdir)
+            os.symlink('usr/lib', os.path.join(tmp, 'lib'))
+            for m in mods:
+                dst = os.path.join(tdir, m)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(os.path.join(kdir, m), 'rb') as s, open(dst, 'wb') as d: d.write(s.read())
+            for f in ('modules.builtin', 'modules.builtin.modinfo', 'modules.order'):
+                if os.path.exists(os.path.join(kdir, f)):
+                    with open(os.path.join(kdir, f), 'rb') as s, open(os.path.join(tdir, f), 'wb') as d: d.write(s.read())
+            subprocess.run(['depmod', '-b', tmp, kver], check=True)         # indexes for just these modules
+            for dp, dn, fn in sorted(os.walk(tdir)):
+                dn.sort()
+                for f in sorted(fn):
+                    p = os.path.join(dp, f)
+                    rel = os.path.relpath(p, tmp)
+                    c.file(rel, open(p, 'rb').read(), 0o644)
+                    nmods += f.endswith(('.ko', '.ko.zst', '.ko.xz', '.ko.gz'))
+        # kmod needs its own configuration directory only when present; nothing else to copy
+
+    raw = c.finish()
+    tmpf = out + '.tmp'
+    with open(tmpf, 'wb') as f:
+        zs = subprocess.run(['zstd', '-q', '-19', '-T0', '-c'], input=raw, stdout=subprocess.PIPE, check=True)
+        f.write(zs.stdout)
+    os.replace(tmpf, out)
+    print('privos-mkinitramfs: %s  %d KiB (%d KiB unpacked, %d modules, kernel %s)' % (
+        out, os.path.getsize(out) // 1024, len(raw) // 1024, nmods, kver))
+    uc = build_microcode(root)
+    with open(ucode, 'wb') as f:
+        f.write(uc if uc is not None else Cpio().finish())      # no microcode installed: an empty archive keeps the boot entries simple
+    print('privos-mkinitramfs: %s  %d KiB (early CPU microcode%s)' % (ucode, os.path.getsize(ucode) // 1024, '' if uc else ': none installed'))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

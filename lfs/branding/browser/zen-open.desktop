@@ -1,0 +1,10 @@
+[Desktop Entry]
+# How Zen opens what another program gives it (a file from PrivOS Files, a link that you click in the terminal): in a window of its own. With
+# the plain `zen THING` Zen shows it in a small extra window ("Little Zen") next to an empty new tab. Only kinds of files that Zen shows by
+# itself belong here: for any other kind it would ask what to do with the file, and offer to open it with Zen again.
+Type=Application
+Name=Zen Browser (files and links)
+NoDisplay=true
+Icon=zen
+Exec=zen --new-window %u
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;text/xml;application/xml;application/pdf;image/png;image/jpeg;image/gif;image/webp;image/avif;image/bmp;image/svg+xml;image/vnd.microsoft.icon;video/webm;audio/webm;audio/ogg;audio/flac;audio/mpeg;

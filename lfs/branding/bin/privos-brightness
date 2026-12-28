@@ -1,0 +1,170 @@
+#!/usr/bin/python3 -I
+"""privos-brightness - the brightness of the screen (laptops, some all-in-one PCs) and of the keyboard light.
+
+    privos-brightness                 the brightness of the screen in percent
+    privos-brightness up [N]          N percent more (default 5)
+    privos-brightness down [N]        N percent less (default 5); never completely dark
+    privos-brightness set N           N percent
+    privos-brightness kbd             the keyboard light: its level and how many there are
+    privos-brightness kbd up|down|cycle|N     one step more / less, one step more and from the top back to off, or level N
+    privos-brightness --list          what there is
+
+The screen: /sys/class/backlight/*/brightness. The keyboard light: /sys/class/leds/*kbd_backlight*/brightness. Only root may write those
+files, so a normal user's change goes through systemd-logind (Session.SetBrightness: the user of the active session may do it, there is
+no polkit in PrivOS and none is needed). The keys of the laptop (Hyprland) and Settings > Displays call this program. External monitors
+have no such file; they are not touched. Exit status 1 when there is nothing to adjust."""
+import glob
+import os
+import subprocess
+import sys
+
+SYS = os.environ.get('PRIVOS_SYSFS', '/sys')          # tests point this at a fake tree
+TYPE_ORDER = {'firmware': 0, 'platform': 1, 'raw': 2}  # the kernel's advice: prefer the firmware's interface, raw is the last resort
+MIN_PERCENT = 3
+
+
+def read_int(path):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+def screens():
+    """[(dir, max)] of the backlights, the best one first."""
+    out = []
+    for d in glob.glob(SYS + '/class/backlight/*'):
+        mx = read_int(d + '/max_brightness')
+        if mx and mx > 0 and read_int(d + '/brightness') is not None:
+            out.append((TYPE_ORDER.get(read_text(d + '/type'), 3), os.path.basename(d), d, mx))
+    return [(d, mx) for _o, _n, d, mx in sorted(out)]
+
+
+def keyboards():
+    out = []
+    for d in sorted(glob.glob(SYS + '/class/leds/*kbd_backlight*')):
+        mx = read_int(d + '/max_brightness')
+        if mx and mx > 0 and read_int(d + '/brightness') is not None:
+            out.append((d, mx))
+    return out
+
+
+def write(d, value):
+    try:
+        with open(d + '/brightness', 'w') as f:
+            f.write('%d\n' % value)
+        return
+    except PermissionError:
+        pass                                        # a normal user: ask logind, which writes the file for the session
+    except OSError as e:
+        sys.exit('privos-brightness: cannot write %s/brightness: %s' % (d, e))
+    subsystem, name = os.path.basename(os.path.dirname(d)), os.path.basename(d)
+    try:
+        r = subprocess.run(['busctl', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1/session/auto',
+                            'org.freedesktop.login1.Session', 'SetBrightness', 'ssu', subsystem, name, str(value)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        sys.exit('privos-brightness: cannot ask systemd-logind: %s' % e)
+    if r.returncode != 0:
+        sys.exit('privos-brightness: systemd-logind refused: %s' % (r.stderr.strip() or 'exit status %d' % r.returncode))
+
+
+def percent(d, mx):
+    return int(round(100.0 * (read_int(d + '/brightness') or 0) / mx))
+
+
+OSD = False
+
+
+def show_osd(pct):
+    """--osd: the brightness bar of the shell. The shell watches $XDG_RUNTIME_DIR/privos-osd, so a held key costs a file write."""
+    rt = os.environ.get('XDG_RUNTIME_DIR')
+    if OSD and rt and os.path.isdir(rt):
+        try:
+            with open(os.path.join(rt, 'privos-osd'), 'w') as f:
+                f.write('brightness %d false\n' % pct)
+        except OSError:
+            pass
+
+
+def do_screen(args):
+    devs = screens()
+    if not devs:
+        print('no screen with adjustable brightness (an external monitor has none)', file=sys.stderr)
+        return 1
+    d, mx = devs[0]
+    cur = read_int(d + '/brightness')
+    floor = max(1, int(round(mx * MIN_PERCENT / 100.0)))
+    if args:
+        cmd = args[0]
+        n = int(args[1]) if len(args) > 1 and args[1].lstrip('-').isdigit() else 5
+        if cmd == 'set' and len(args) > 1 and args[1].lstrip('-').isdigit():
+            new = int(round(mx * max(0, min(100, int(args[1]))) / 100.0))
+        elif cmd in ('up', 'down'):
+            step = max(1, int(round(mx * abs(n) / 100.0)))                 # at least one raw step, also on a tiny scale
+            new = cur + step if cmd == 'up' else cur - step
+        else:
+            print(__doc__.split('\n\n')[0], file=sys.stderr)
+            return 2
+        new = max(floor, min(mx, new))
+        if new != cur:
+            write(d, new)
+    pct = percent(d, mx)
+    print('%d%%' % pct)
+    show_osd(pct)
+    return 0
+
+
+def do_keyboard(args):
+    devs = keyboards()
+    if not devs:
+        print('no keyboard light', file=sys.stderr)
+        return 1
+    for d, mx in devs:
+        cur = read_int(d + '/brightness')
+        if args:
+            a = args[0]
+            if a == 'up':
+                new = min(mx, cur + 1)
+            elif a == 'down':
+                new = max(0, cur - 1)
+            elif a == 'cycle':
+                new = cur + 1 if cur < mx else 0
+            elif a.isdigit():
+                new = max(0, min(mx, int(a)))
+            else:
+                print(__doc__.split('\n\n')[0], file=sys.stderr)
+                return 2
+            if new != cur:
+                write(d, new)
+        print('%s %d/%d' % (os.path.basename(d), read_int(d + '/brightness'), mx))
+    return 0
+
+
+def main(argv):
+    global OSD
+    if '--osd' in argv:
+        OSD = True
+        argv = [a for a in argv if a != '--osd']
+    if argv[:1] == ['--list']:
+        for d, mx in screens():
+            print('screen   %-22s %s %d%%  (max %d)' % (os.path.basename(d), read_text(d + '/type'), percent(d, mx), mx))
+        for d, mx in keyboards():
+            print('keyboard %-22s %d/%d' % (os.path.basename(d), read_int(d + '/brightness'), mx))
+        return 0
+    if argv[:1] == ['kbd']:
+        return do_keyboard(argv[1:])
+    return do_screen(argv)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

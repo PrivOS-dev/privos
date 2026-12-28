@@ -1,0 +1,14 @@
+#!/usr/bin/python3 -I
+# pvault: the command line of the vault format used by PrivOS Files (docs/FILES.md): create, passwd, fsck, backup, import, export ...
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+for d in ("/usr/lib/privos/files", os.path.dirname(here)):
+    if os.path.isdir(os.path.join(d, "pvault")):
+        sys.path.insert(0, d)
+        break
+sys.dont_write_bytecode = True
+from pvault.cli import main
+
+sys.exit(main())

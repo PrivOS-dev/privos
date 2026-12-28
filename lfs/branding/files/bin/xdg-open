@@ -1,0 +1,5 @@
+#!/bin/sh
+# "Open this": what a program calls for a file or a link (the terminal does when you click a link). gio knows which program opens what:
+# /usr/share/applications/mimeapps.list, and your own choice in ~/.config/mimeapps.list.
+[ $# -ge 1 ] || { echo "usage: xdg-open FILE|LINK" >&2; exit 1; }
+exec gio open "$@"

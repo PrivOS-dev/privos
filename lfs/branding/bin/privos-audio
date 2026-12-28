@@ -1,0 +1,351 @@
+#!/usr/bin/python3 -I
+"""privos-audio - sound of the desktop session: the sound server and the system sounds.
+
+    privos-audio                 run the sound server (PipeWire + WirePlumber + the PulseAudio server) of this session and play
+                                 the system sounds for what happens to the computer: a USB stick or SD card goes in or out, the
+                                 charger is plugged in or pulled, the battery runs low. Started by the desktop (hyprland.lua).
+    privos-audio play NAME       play the system sound NAME now (the sound theme /usr/share/sounds/privos, or your own file in
+                                 ~/.local/share/sounds/privos/stereo/NAME.wav); stays silent when sounds are switched off
+    privos-audio play -f NAME    play it even then (Settings > Sound > Test)
+    privos-audio list            the names of the sounds
+    privos-audio status          is the sound server up, and which devices does it see (for support and tests)
+
+Settings (Settings > Sound, in ~/.config/privos/settings.json): sounds (on/off), soundsVolume (0..100), soundsStartup (the
+start-up chime of the desktop). The events come from the kernel itself (netlink uevents, no root needed), so nothing runs as root.
+The first seconds after the program starts and after the computer wakes up from sleep are silent: the devices that are already
+there announce themselves again then."""
+import errno
+import fcntl
+import json
+import os
+import pwd
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+THEME = '/usr/share/sounds/privos/stereo'
+STARTUP_GRACE = 6.0          # seconds after the start in which device events are only remembered
+RESUME_GRACE = 10.0          # seconds after waking up
+MIN_GAP = 0.5                # seconds between two sounds of the same kind
+NAMES = ['system-boot', 'desktop-login', 'desktop-logout', 'screen-lock', 'screen-unlock', 'message-new-instant', 'dialog-error',
+         'dialog-warning', 'bell', 'device-added', 'device-removed', 'power-plug', 'power-unplug', 'battery-low', 'screen-capture',
+         'audio-volume-change', 'microphone-on', 'microphone-off']
+
+
+def home():
+    return os.environ.get('HOME') or pwd.getpwuid(os.getuid()).pw_dir
+
+
+def prefs():
+    try:
+        with open(os.path.join(home(), '.config', 'privos', 'settings.json')) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def volume_factor(p):
+    try:
+        v = float(p.get('soundsVolume', 70))
+    except (TypeError, ValueError):
+        v = 70.0
+    return max(0.0, min(100.0, v)) / 100.0
+
+
+def sound_file(name):
+    """the file for a sound name: the user's own first, then the theme; None if there is none"""
+    if not name or any(c not in 'abcdefghijklmnopqrstuvwxyz-0123456789' for c in name):
+        return None
+    xdg = os.environ.get('XDG_DATA_HOME') or os.path.join(home(), '.local', 'share')
+    for d in (os.path.join(xdg, 'sounds', 'privos', 'stereo'), THEME):
+        for ext in ('.wav',):
+            p = os.path.join(d, name + ext)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+def play(name, force=False, p=None):
+    """start privos-play for the sound `name` (does not wait); -> True when it was started"""
+    p = prefs() if p is None else p
+    if not force and not p.get('sounds', True):
+        return False
+    if name in ('system-boot', 'desktop-login') and not force and not p.get('soundsStartup', True):
+        return False
+    f = sound_file(name)
+    vol = volume_factor(p)
+    if not f or vol <= 0.0:
+        return False
+    try:
+        subprocess.Popen(['privos-play', '-v', '%.3f' % vol, f], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def debounced(name, gap=0.35):
+    """True when this sound was started less than `gap` seconds ago (a burst of notifications is one sound)"""
+    rt = os.environ.get('XDG_RUNTIME_DIR')
+    if not rt:
+        return False
+    f = os.path.join(rt, 'privos-audio.last-' + name)
+    try:
+        if time.time() - os.stat(f).st_mtime < gap:
+            return True
+    except OSError:
+        pass
+    try:
+        open(f, 'w').close()
+    except OSError:
+        pass
+    return False
+
+
+def sink_ready():
+    """is there an output device that WirePlumber has made the default one?"""
+    try:
+        r = subprocess.run(['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=3)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def hello(rt):
+    """the start-up melody: the long one the first time in this boot, the short one for later logins"""
+    marker = os.path.join(rt, 'privos-audio.booted')
+    first = not os.path.exists(marker)
+    try:
+        open(marker, 'w').close()
+    except OSError:
+        pass
+    play('system-boot' if first else 'desktop-login')
+
+
+# ------------------------------------------------------------------------------------------------------------ events
+def parse_uevent(data):
+    """a kernel uevent datagram -> dict (ACTION, DEVPATH and every KEY=VALUE), or None"""
+    parts = data.split(b'\0')
+    head = parts[0].decode('utf-8', 'replace')
+    if '@' not in head or head.startswith('libudev'):
+        return None
+    ev = {'ACTION': head.split('@', 1)[0], 'DEVPATH': head.split('@', 1)[1]}
+    for kv in parts[1:]:
+        if b'=' in kv:
+            k, v = kv.split(b'=', 1)
+            ev[k.decode('utf-8', 'replace')] = v.decode('utf-8', 'replace')
+    return ev
+
+
+class Events:
+    """decides which sound an event deserves; keeps the little state it needs (mains plugged or not, last battery level)"""
+
+    def __init__(self, now):
+        self.started = now
+        self.quiet_until = now + STARTUP_GRACE
+        self.last = {}
+        self.online = {}
+        self.capacity = {}
+
+    def quiet(self, seconds, now):
+        self.quiet_until = max(self.quiet_until, now + seconds)
+
+    def sound_for(self, ev, now):
+        act, sub = ev.get('ACTION'), ev.get('SUBSYSTEM')
+        name = None
+        if sub == 'usb' and ev.get('DEVTYPE') == 'usb_device' and act in ('add', 'remove'):
+            vendor = ev.get('PRODUCT', '').split('/')[0]
+            if vendor != '1d6b':                                      # the root hubs of the computer itself
+                name = 'device-added' if act == 'add' else 'device-removed'
+        elif sub == 'mmc' and act in ('add', 'remove') and ev.get('MMC_TYPE') in ('SD', 'MMC'):                  # a card, not an SDIO chip
+            name = 'device-added' if act == 'add' else 'device-removed'
+        elif sub == 'thunderbolt' and act in ('add', 'remove') and ev.get('DEVTYPE') == 'thunderbolt_device':
+            name = 'device-added' if act == 'add' else 'device-removed'
+        elif sub == 'power_supply' and act == 'change':
+            kind, who = ev.get('POWER_SUPPLY_TYPE', ''), ev.get('POWER_SUPPLY_NAME', ev.get('DEVPATH', ''))
+            if kind in ('Mains', 'USB', 'USB_C', 'USB_PD', 'USB_DCP', 'USB_CDP', 'USB_ACA') and 'POWER_SUPPLY_ONLINE' in ev:
+                on = ev['POWER_SUPPLY_ONLINE'] == '1'
+                if who in self.online and self.online[who] != on:
+                    name = 'power-plug' if on else 'power-unplug'
+                self.online[who] = on
+            elif kind == 'Battery' and ev.get('POWER_SUPPLY_CAPACITY', '').isdigit():
+                cap = int(ev['POWER_SUPPLY_CAPACITY'])
+                prev = self.capacity.get(who)
+                self.capacity[who] = cap
+                if ev.get('POWER_SUPPLY_STATUS') == 'Discharging' and prev is not None and ((prev > 15 >= cap) or (prev > 5 >= cap)):
+                    name = 'battery-low'
+        if name is None:
+            return None
+        if now < self.quiet_until:
+            return None
+        if now - self.last.get(name, -99.0) < MIN_GAP:
+            return None
+        self.last[name] = now
+        return name
+
+
+def boot_gap():
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
+# ------------------------------------------------------------------------------------------------------------ session
+def run():
+    rt = os.environ.get('XDG_RUNTIME_DIR')
+    if not rt or not os.path.isdir(rt):
+        print('privos-audio: no XDG_RUNTIME_DIR', file=sys.stderr)
+        return 1
+    lock = open(os.path.join(rt, 'privos-audio.lock'), 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0                                                      # already running in this session
+    try:
+        os.setsid()
+    except OSError:
+        pass
+    log = open(os.path.join(rt, 'privos-audio.log'), 'w', buffering=1)
+    sys.stdout = sys.stderr = log
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)                      # the players are not waited for
+    wayland = os.path.join(rt, os.environ.get('WAYLAND_DISPLAY', 'wayland-1'))
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *a: stop.append(1))
+    signal.signal(signal.SIGINT, lambda *a: stop.append(1))
+
+    daemons = {}                       # name -> [argv, Popen, [start times]]
+
+    def start(name, argv):
+        entry = daemons.setdefault(name, [argv, None, []])
+        now = time.time()
+        entry[2] = [t for t in entry[2] if now - t < 60]
+        if len(entry[2]) >= 5:
+            return False               # keeps dying: leave it
+        entry[2].append(now)
+        try:
+            entry[1] = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
+        except OSError as e:
+            print('cannot start %s: %s' % (name, e))
+            return False
+        print('%s started (pid %d)' % (name, entry[1].pid))
+        return True
+
+    # the netlink socket of the kernel's uevents (group 1; any user may listen)
+    nl = None
+    try:
+        nl = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 15)
+        nl.bind((0, 1))
+    except OSError as e:
+        print('no uevents (%s): no sounds for devices' % e)
+        nl = None
+
+    now = time.time()
+    events = Events(now)
+    gap = boot_gap()
+    start('pipewire', ['pipewire'])
+    session_up = False
+    greeted = False
+    t_pw = now
+    next_probe = 0.0
+    while not stop:
+        now = time.time()
+        # wait for the socket of PipeWire, then WirePlumber and the PulseAudio server
+        if not session_up and os.path.exists(os.path.join(rt, 'pipewire-0')):
+            start('wireplumber', ['wireplumber'])
+            start('pipewire-pulse', ['pipewire-pulse'])
+            session_up = True
+            t_pw = now
+        if session_up and not greeted and now - t_pw > 1.0 and now >= next_probe:
+            # WirePlumber needs a few seconds to find the sound cards: greet when the first output device is the default one
+            next_probe = now + 1.0
+            if sink_ready():
+                greeted = True
+                open(os.path.join(rt, 'privos-audio.ready'), 'w').write('sink\n')
+                hello(rt)
+            elif now - t_pw > 25:
+                greeted = True                                         # no sound device (a VM without one): stay quiet
+                open(os.path.join(rt, 'privos-audio.ready'), 'w').write('nosink\n')
+        for name, entry in daemons.items():                            # restart what died
+            if entry[1] is not None and entry[1].poll() is not None and session_up:
+                print('%s exited with %s' % (name, entry[1].returncode))
+                entry[1] = None
+                start(name, entry[0])
+        g = boot_gap()
+        if g - gap > 2.0:
+            events.quiet(RESUME_GRACE, now)                            # woke up from sleep
+        gap = g
+        if not os.path.exists(wayland):
+            break                                                      # the compositor is gone: the session ended
+        r = select.select([nl] if nl else [], [], [], 1.0)[0]
+        if nl in r:
+            try:
+                ev = parse_uevent(nl.recv(16384))
+            except OSError as e:
+                if e.errno not in (errno.EINTR, errno.ENOBUFS):
+                    print('uevent socket: %s' % e)
+                continue
+            if ev:
+                name = events.sound_for(ev, time.time())
+                if name:
+                    print('%s -> %s' % (ev.get('DEVPATH', '?'), name))
+                    play(name)
+        elif not nl:
+            time.sleep(1.0)
+    print('session ended, stopping')
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        os.killpg(os.getpgrp(), signal.SIGTERM)
+    except OSError:
+        pass
+    return 0
+
+
+def status():
+    """what is running and what the sound server sees; status 1 when there is no sound server"""
+    rt = os.environ.get('XDG_RUNTIME_DIR', '')
+    ready = ''
+    try:
+        ready = open(os.path.join(rt, 'privos-audio.ready')).read().strip()
+    except OSError:
+        pass
+    print('supervisor: %s' % ('running' if os.path.exists(os.path.join(rt, 'privos-audio.lock')) else 'not started'))
+    print('first device: %s' % (ready or 'not yet'))
+    for cmd in (['wpctl', 'status'],):
+        try:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as e:
+            print('%s: %s' % (cmd[0], e))
+            return 1
+        print(r.stdout.rstrip() if r.returncode == 0 else '%s: no answer (%s)' % (cmd[0], r.stderr.strip()[:200]))
+        if r.returncode != 0:
+            return 1
+    return 0
+
+
+def main(argv):
+    if not argv:
+        return run()
+    if argv[0] == 'list':
+        print('\n'.join(NAMES))
+        return 0
+    if argv[0] == 'play' and len(argv) >= 2:
+        force = argv[1] == '-f'
+        name = argv[2] if force and len(argv) >= 3 else argv[1]
+        if not sound_file(name):
+            print('privos-audio: no sound named %r' % name, file=sys.stderr)
+            return 2
+        if not force and debounced(name):
+            return 0
+        play(name, force)
+        return 0
+    if argv[0] == 'status':
+        return status()
+    print(__doc__.split('\n\n')[0], file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

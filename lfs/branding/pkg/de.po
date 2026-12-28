@@ -1,0 +1,505 @@
+# German texts of privos-pkg (the package manager). English is the text in the program; this file is for `LANG=de_DE.UTF-8`.
+# Edit this file; stage2/92-pkg.sh checks it (every text of the program needs an entry here) and builds privos-pkg.mo from it.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: privos-pkg 0.1.0\n"
+"PO-Revision-Date: 2026-12-25 00:00+0000\n"
+"Last-Translator: PrivOS\n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#, python-format
+msgid "Unpacking: %(done)d of %(total)d files"
+msgstr "Auspacken: %(done)d von %(total)d Dateien"
+
+#, python-format
+msgid "Downloading %(name)s: %(done)s of %(total)s"
+msgstr "Lade %(name)s herunter: %(done)s von %(total)s"
+
+#, python-format
+msgid "Checked %(name)s %(version)s: signed by the key \"%(key)s\"."
+msgstr "%(name)s %(version)s geprüft: signiert mit dem Schlüssel „%(key)s“."
+
+#, python-format
+msgid "Installing %(name)s ..."
+msgstr "Installiere %(name)s ..."
+
+#, python-format
+msgid "Installed %(name)s %(version)s."
+msgstr "%(name)s %(version)s installiert."
+
+#, python-format
+msgid "Removed %(name)s %(version)s."
+msgstr "%(name)s %(version)s entfernt."
+
+#, python-format
+msgid "Finished an interrupted %(op)s of %(name)s."
+msgstr "Eine unterbrochene Aktion (%(op)s) für %(name)s wurde zu Ende gebracht."
+
+msgid "Root password (installing software needs it): "
+msgstr "root-Passwort (zum Installieren von Software nötig): "
+
+msgid "Cancelled."
+msgstr "Abgebrochen."
+
+msgid "This needs a yes: run it in a terminal, or add --yes."
+msgstr "Hier ist ein Ja nötig: Starte es in einem Terminal oder füge --yes hinzu."
+
+msgid "[y/N]"
+msgstr "[j/N]"
+
+#, python-format
+msgid "%(path)s cannot be opened: %(why)s"
+msgstr "%(path)s kann nicht geöffnet werden: %(why)s"
+
+#, python-format
+msgid "in %d files"
+msgstr "in %d Dateien"
+
+#, python-format
+msgid "Signed by the key \"%(name)s\" (%(id)s)."
+msgstr "Signiert mit dem Schlüssel „%(name)s“ (%(id)s)."
+
+#, python-format
+msgid "Needs: %s"
+msgstr "Braucht: %s"
+
+#, python-format
+msgid "Libraries of the system: %s"
+msgstr "Bibliotheken des Systems: %s"
+
+#, python-format
+msgid "Adds the commands: %s"
+msgstr "Bringt die Befehle mit: %s"
+
+#, python-format
+msgid "Goes into /opt/%s; it is only copied there: its programs run with your rights, never as root."
+msgstr "Kommt nach /opt/%s; es wird nur dorthin kopiert: Die Programme laufen mit deinen Rechten, nie als root."
+
+#, python-format
+msgid "%s is installed already."
+msgstr "%s ist schon installiert."
+
+msgid "To be installed:"
+msgstr "Wird installiert:"
+
+msgid "Install it?"
+msgstr "Installieren?"
+
+msgid "Nothing was changed."
+msgstr "Es wurde nichts geändert."
+
+msgid "Everything is up to date (as far as the repository lists you fetched say)."
+msgstr "Alles ist aktuell (soweit die Listen der Paketquellen, die du geholt hast, das sagen)."
+
+msgid "To be upgraded or installed:"
+msgstr "Wird aktualisiert oder installiert:"
+
+msgid "Go on?"
+msgstr "Weitermachen?"
+
+#, python-format
+msgid "To be removed: %s"
+msgstr "Wird entfernt: %s"
+
+msgid "Remove it?"
+msgstr "Entfernen?"
+
+msgid "No packages are installed."
+msgstr "Es sind keine Pakete installiert."
+
+msgid "(needed by another package)"
+msgstr "(wird von einem anderen Paket gebraucht)"
+
+#, python-format
+msgid "Not installed. Size of the package: %s"
+msgstr "Nicht installiert. Größe des Pakets: %s"
+
+#, python-format
+msgid "Installed %(when)s, %(why)s."
+msgstr "Installiert am %(when)s, %(why)s."
+
+msgid "as a dependency of another package"
+msgstr "als Abhängigkeit eines anderen Pakets"
+
+msgid "because you asked for it"
+msgstr "weil du es verlangt hast"
+
+#, python-format
+msgid "Signed by the key %s."
+msgstr "Signiert mit dem Schlüssel %s."
+
+#, python-format
+msgid "%s does not belong to any package."
+msgstr "%s gehört zu keinem Paket."
+
+#, python-format
+msgid "%(path)s belongs to %(name)s."
+msgstr "%(path)s gehört zu %(name)s."
+
+msgid "is missing"
+msgstr "fehlt"
+
+msgid "has been changed"
+msgstr "wurde verändert"
+
+msgid "has other permissions than when it was installed"
+msgstr "hat andere Rechte als bei der Installation"
+
+msgid "is another kind of file than when it was installed"
+msgstr "ist eine andere Art Datei als bei der Installation"
+
+msgid "is not part of the package"
+msgstr "gehört nicht zum Paket"
+
+msgid "does not belong to root"
+msgstr "gehört nicht root"
+
+msgid "the link is missing or is not the one of this package"
+msgstr "der Link fehlt oder ist nicht der dieses Pakets"
+
+msgid "cannot be read (look again as root)"
+msgstr "kann nicht gelesen werden (schau noch einmal als root nach)"
+
+msgid "an operation was cut short (privos-pkg repair finishes it)"
+msgstr "eine Aktion wurde unterbrochen (privos-pkg repair bringt sie zu Ende)"
+
+msgid "left over from an operation that was cut short"
+msgstr "übrig geblieben von einer unterbrochenen Aktion"
+
+msgid "system"
+msgstr "System"
+
+#, python-format
+msgid "%d problems. `privos-pkg repair` finishes what was cut short and puts links back; a changed file needs the package again (privos-pkg install --reinstall)."
+msgstr "%d Probleme. `privos-pkg repair` bringt Unterbrochenes zu Ende und setzt fehlende Links wieder; eine veränderte Datei braucht das Paket noch einmal (privos-pkg install --reinstall)."
+
+#, python-format
+msgid "All %d packages are as they were installed."
+msgstr "Alle %d Pakete sind so, wie sie installiert wurden."
+
+msgid "Finished"
+msgstr "Abgeschlossen"
+
+msgid "Removed"
+msgstr "Entfernt"
+
+msgid "Link made again"
+msgstr "Link neu gesetzt"
+
+msgid "Still wrong"
+msgstr "Immer noch falsch"
+
+msgid "Nothing to repair."
+msgstr "Nichts zu reparieren."
+
+msgid "Nothing found in the repository lists you fetched (privos-pkg repo update)."
+msgstr "In den Listen der Paketquellen, die du geholt hast, wurde nichts gefunden (privos-pkg repo update)."
+
+msgid "installed"
+msgstr "installiert"
+
+msgid "No repositories. Add one with: privos-pkg repo add NAME /mnt/stick/repo"
+msgstr "Keine Paketquellen. Füge eine hinzu mit: privos-pkg repo add NAME /mnt/stick/repo"
+
+#, python-format
+msgid "list %(serial)d, %(n)d packages"
+msgstr "Liste %(serial)d, %(n)d Pakete"
+
+msgid "not fetched yet"
+msgstr "noch nicht geholt"
+
+msgid "Usage: privos-pkg repo add NAME LOCATION"
+msgstr "Aufruf: privos-pkg repo add NAME ORT"
+
+#, python-format
+msgid "Added the repository %s. Fetch its list with: privos-pkg repo update"
+msgstr "Paketquelle %s hinzugefügt. Hol ihre Liste mit: privos-pkg repo update"
+
+msgid "Usage: privos-pkg repo remove NAME"
+msgstr "Aufruf: privos-pkg repo remove NAME"
+
+#, python-format
+msgid "%(name)s: list %(serial)d, %(n)d packages."
+msgstr "%(name)s: Liste %(serial)d, %(n)d Pakete."
+
+msgid "Usage: privos-pkg repo list | add NAME LOCATION | remove NAME | update [NAME]"
+msgstr "Aufruf: privos-pkg repo list | add NAME ORT | remove NAME | update [NAME]"
+
+msgid "No keys are trusted: no package can be installed. Add your own with: privos-pkg key add FILE.pub"
+msgstr "Keinem Schlüssel wird vertraut: Es lässt sich kein Paket installieren. Füge deinen eigenen hinzu mit: privos-pkg key add DATEI.pub"
+
+msgid "Usage: privos-pkg key add FILE.pub [NAME]"
+msgstr "Aufruf: privos-pkg key add DATEI.pub [NAME]"
+
+#, python-format
+msgid "%(path)s cannot be read: %(why)s"
+msgstr "%(path)s kann nicht gelesen werden: %(why)s"
+
+#, python-format
+msgid "The key \"%s\" has this fingerprint:"
+msgstr "Der Schlüssel „%s“ hat diesen Fingerabdruck:"
+
+msgid "Software signed with this key will be accepted on this computer. Compare the fingerprint with the one the owner of the key gave you."
+msgstr "Software, die mit diesem Schlüssel signiert ist, wird auf diesem Computer angenommen. Vergleiche den Fingerabdruck mit dem, den dir der Besitzer des Schlüssels gegeben hat."
+
+msgid "Trust this key?"
+msgstr "Diesem Schlüssel vertrauen?"
+
+#, python-format
+msgid "The key \"%s\" is trusted now."
+msgstr "Dem Schlüssel „%s“ wird jetzt vertraut."
+
+msgid "Usage: privos-pkg key remove NAME"
+msgstr "Aufruf: privos-pkg key remove NAME"
+
+#, python-format
+msgid "Stop trusting the key \"%s\"?"
+msgstr "Dem Schlüssel „%s“ nicht mehr vertrauen?"
+
+msgid "Usage: privos-pkg key list | add FILE.pub [NAME] | remove NAME"
+msgstr "Aufruf: privos-pkg key list | add DATEI.pub [NAME] | remove NAME"
+
+#, python-format
+msgid "Made the signing key %(path)s (private: keep it secret and safe) and %(path)s.pub (public: give this one to the computers)."
+msgstr "Signierschlüssel %(path)s angelegt (privat: halte ihn geheim und sicher) und %(path)s.pub (öffentlich: dieser kommt auf die Computer)."
+
+#, python-format
+msgid "Key id: %s"
+msgstr "Schlüssel-ID: %s"
+
+msgid "A link looks like /usr/local/bin/hello=bin/hello"
+msgstr "Ein Link sieht so aus: /usr/local/bin/hello=bin/hello"
+
+#, python-format
+msgid "Made %s"
+msgstr "%s erstellt"
+
+#, python-format
+msgid "Wrote index.json and index.json.sig: list %(serial)d, %(n)d packages."
+msgstr "index.json und index.json.sig geschrieben: Liste %(serial)d, %(n)d Pakete."
+
+msgid "privos-pkg: install and remove software"
+msgstr "privos-pkg: Software installieren und entfernen"
+
+msgid "privos-pkg install FILE | NAME ...    install packages (a file, or a name from a repository)"
+msgstr "privos-pkg install DATEI | NAME ...   Pakete installieren (eine Datei oder ein Name aus einer Paketquelle)"
+
+msgid "privos-pkg remove NAME ...            remove packages"
+msgstr "privos-pkg remove NAME ...            Pakete entfernen"
+
+msgid "privos-pkg upgrade [NAME ...]         newer versions from the repositories"
+msgstr "privos-pkg upgrade [NAME ...]         neuere Versionen aus den Paketquellen"
+
+msgid "privos-pkg list                       what is installed"
+msgstr "privos-pkg list                       was installiert ist"
+
+msgid "privos-pkg info NAME | FILE           about a package"
+msgstr "privos-pkg info NAME | DATEI         über ein Paket"
+
+msgid "privos-pkg files NAME                 the files of a package"
+msgstr "privos-pkg files NAME                 die Dateien eines Pakets"
+
+msgid "privos-pkg owns PATH                  which package a file belongs to"
+msgstr "privos-pkg owns PFAD                  zu welchem Paket eine Datei gehört"
+
+msgid "privos-pkg verify [NAME ...]          are the files still as installed?"
+msgstr "privos-pkg verify [NAME ...]          sind die Dateien noch so wie installiert?"
+
+msgid "privos-pkg repair                     finish what was cut short"
+msgstr "privos-pkg repair                     Unterbrochenes zu Ende bringen"
+
+msgid "privos-pkg search WORD ...            look in the repository lists"
+msgstr "privos-pkg search WORT ...            in den Listen der Paketquellen suchen"
+
+msgid "privos-pkg repo list | add | remove | update"
+msgstr "privos-pkg repo list | add | remove | update"
+
+msgid "privos-pkg key list | add | remove    whose signatures are accepted"
+msgstr "privos-pkg key list | add | remove    wessen Signaturen angenommen werden"
+
+msgid "privos-pkg make-key PATH | build DIR --key KEY | index DIR --key KEY    for those who make packages"
+msgstr "privos-pkg make-key PFAD | build ORDNER --key SCHLÜSSEL | index ORDNER --key SCHLÜSSEL    für alle, die Pakete machen"
+
+msgid "Installing and removing needs the root password (or: su -). The manual is the file PACKAGES.md of the PrivOS documentation."
+msgstr "Zum Installieren und Entfernen braucht man das root-Passwort (oder: su -). Die Anleitung ist die Datei PACKAGES.md der PrivOS-Dokumentation."
+
+#, python-format
+msgid "This is not a PrivOS package file (%(why)s)."
+msgstr "Das ist keine PrivOS-Paketdatei (%(why)s)."
+
+#, python-format
+msgid "The package is larger than this system accepts (%(why)s)."
+msgstr "Das Paket ist größer, als dieses System annimmt (%(why)s)."
+
+#, python-format
+msgid "The package list inside the package is not valid: %(why)s"
+msgstr "Die Liste im Paket ist ungültig: %(why)s"
+
+msgid "The signature file of the package is not valid."
+msgstr "Die Signaturdatei des Pakets ist ungültig."
+
+#, python-format
+msgid "The package is not signed by a key you trust (key %(keyid)s). Add its public key with: privos-pkg key add FILE"
+msgstr "Das Paket ist nicht mit einem Schlüssel signiert, dem du vertraust (Schlüssel %(keyid)s). Füge den öffentlichen Schlüssel hinzu mit: privos-pkg key add DATEI"
+
+msgid "The signature does not match: the package was changed after it was signed, or it is signed with another key."
+msgstr "Die Signatur passt nicht: Das Paket wurde nach dem Signieren verändert, oder es ist mit einem anderen Schlüssel signiert."
+
+#, python-format
+msgid "The files inside the package do not match its signed list: %(why)s"
+msgstr "Die Dateien im Paket passen nicht zu seiner signierten Liste: %(why)s"
+
+#, python-format
+msgid "This package is for %(arch)s, this computer is %(mine)s."
+msgstr "Dieses Paket ist für %(arch)s, dieser Computer ist %(mine)s."
+
+#, python-format
+msgid "The package contains something that is refused: %(why)s"
+msgstr "Das Paket enthält etwas, das abgelehnt wird: %(why)s"
+
+#, python-format
+msgid "%(name)s %(version)s is installed already (use --reinstall to put it there again)."
+msgstr "%(name)s %(version)s ist schon installiert (mit --reinstall kommt es noch einmal drauf)."
+
+#, python-format
+msgid "%(name)s %(installed)s is installed; this package is the older %(version)s (use --allow-downgrade to go back)."
+msgstr "%(name)s %(installed)s ist installiert; dieses Paket ist die ältere Version %(version)s (mit --allow-downgrade gehst du zurück)."
+
+#, python-format
+msgid "%(name)s is not installed."
+msgstr "%(name)s ist nicht installiert."
+
+#, python-format
+msgid "%(name)s needs %(need)s, which is not installed."
+msgstr "%(name)s braucht %(need)s, und das ist nicht installiert."
+
+#, python-format
+msgid "%(name)s needs the library %(lib)s, which this system does not have."
+msgstr "%(name)s braucht die Bibliothek %(lib)s, die dieses System nicht hat."
+
+#, python-format
+msgid "%(name)s cannot be removed: %(others)s needs it."
+msgstr "%(name)s lässt sich nicht entfernen: %(others)s braucht es."
+
+#, python-format
+msgid "%(other)s needs %(need)s, so %(name)s %(version)s cannot go in."
+msgstr "%(other)s braucht %(need)s, deshalb kann %(name)s %(version)s nicht installiert werden."
+
+#, python-format
+msgid "%(name)s cannot be installed together with %(other)s."
+msgstr "%(name)s lässt sich nicht zusammen mit %(other)s installieren."
+
+#, python-format
+msgid "The folder %(path)s exists already and does not belong to a package. It was not touched."
+msgstr "Der Ordner %(path)s existiert schon und gehört zu keinem Paket. Er wurde nicht angerührt."
+
+#, python-format
+msgid "%(path)s exists already and was not made by a package. It was not touched."
+msgstr "%(path)s existiert schon und stammt von keinem Paket. Es wurde nicht angerührt."
+
+#, python-format
+msgid "%(path)s belongs to the package %(owner)s already. It was not touched."
+msgstr "%(path)s gehört schon zum Paket %(owner)s. Es wurde nicht angerührt."
+
+#, python-format
+msgid "%(path)s would hide the system program of the same name. Refused."
+msgstr "%(path)s würde das gleichnamige Systemprogramm verdecken. Abgelehnt."
+
+#, python-format
+msgid "The folder %(folder)s is missing or is not a plain folder (a link?), so %(path)s cannot be made."
+msgstr "Der Ordner %(folder)s fehlt oder ist kein gewöhnlicher Ordner (ein Link?), darum lässt sich %(path)s nicht anlegen."
+
+#, python-format
+msgid "Not enough free space: %(need)s needed, %(have)s free."
+msgstr "Nicht genug freier Platz: %(need)s nötig, %(have)s frei."
+
+msgid "Another package operation is running. Try again in a minute."
+msgstr "Eine andere Paketaktion läuft gerade. Versuch es in einer Minute noch einmal."
+
+#, python-format
+msgid "The package database is damaged: %(why)s"
+msgstr "Die Paketdatenbank ist beschädigt: %(why)s"
+
+#, python-format
+msgid "This is not a usable public key (%(why)s)."
+msgstr "Das ist kein brauchbarer öffentlicher Schlüssel (%(why)s)."
+
+#, python-format
+msgid "There is a key called %(name)s already."
+msgstr "Es gibt schon einen Schlüssel namens %(name)s."
+
+#, python-format
+msgid "There is no key called %(name)s."
+msgstr "Es gibt keinen Schlüssel namens %(name)s."
+
+#, python-format
+msgid "\"%(name)s\" is not a valid name."
+msgstr "„%(name)s“ ist kein gültiger Name."
+
+#, python-format
+msgid "The folder of the trusted keys is not safe (%(why)s). No package is accepted until that is fixed."
+msgstr "Der Ordner der vertrauten Schlüssel ist nicht sicher (%(why)s). Es wird kein Paket angenommen, bis das behoben ist."
+
+#, python-format
+msgid "The repository %(name)s cannot be used: %(why)s"
+msgstr "Die Paketquelle %(name)s ist nicht brauchbar: %(why)s"
+
+#, python-format
+msgid "The list of the repository %(name)s (number %(new)s) is not newer than the one you have (number %(old)s). Refused."
+msgstr "Die Liste der Paketquelle %(name)s (Nummer %(new)s) ist nicht neuer als die, die du hast (Nummer %(old)s). Abgelehnt."
+
+#, python-format
+msgid "There is no repository called %(name)s."
+msgstr "Es gibt keine Paketquelle namens %(name)s."
+
+#, python-format
+msgid "There is a repository called %(name)s already."
+msgstr "Es gibt schon eine Paketquelle namens %(name)s."
+
+#, python-format
+msgid "No package called %(name)s was found. (privos-pkg repo update, privos-pkg search)"
+msgstr "Ein Paket namens %(name)s wurde nicht gefunden. (privos-pkg repo update, privos-pkg search)"
+
+#, python-format
+msgid "%(name)s %(need)s is not available in any repository."
+msgstr "%(name)s %(need)s gibt es in keiner Paketquelle."
+
+#, python-format
+msgid "The download failed: %(why)s"
+msgstr "Der Download ist fehlgeschlagen: %(why)s"
+
+msgid "The file does not match the checksum in the repository list."
+msgstr "Die Datei passt nicht zur Prüfsumme in der Liste der Paketquelle."
+
+msgid "The package helper does not answer (are you in the group pkgctl, and is privos-pkg.socket running?)."
+msgstr "Der Paket-Hilfsdienst antwortet nicht (bist du in der Gruppe pkgctl, und läuft privos-pkg.socket?)."
+
+msgid "This account is not allowed to install software here (use su - as root)."
+msgstr "Dieses Konto darf hier keine Software installieren (nimm su - als root)."
+
+msgid "Wrong password."
+msgstr "Falsches Passwort."
+
+msgid "Too many wrong passwords. Wait a minute."
+msgstr "Zu viele falsche Passwörter. Warte eine Minute."
+
+msgid "Root has no password yet. Set one first (su -, then passwd): installing software needs it."
+msgstr "root hat noch kein Passwort. Setze zuerst eines (su -, dann passwd): Zum Installieren von Software wird es gebraucht."
+
+msgid "The root password is needed first."
+msgstr "Zuerst wird das root-Passwort gebraucht."
+
+msgid "Unreadable request."
+msgstr "Unlesbare Anfrage."
+
+msgid "Something went wrong inside the package helper (see the journal)."
+msgstr "Im Paket-Hilfsdienst ist etwas schiefgegangen (siehe Journal)."
+
+#, python-format
+msgid "A file operation failed: %(why)s"
+msgstr "Eine Dateioperation ist fehlgeschlagen: %(why)s"

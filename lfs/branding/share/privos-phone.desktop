@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Photos from the phone
+Name[de]=Fotos vom Handy
+GenericName=Phone photos by QR code
+GenericName[de]=Handyfotos per QR-Code
+Comment=The phone scans a QR code and sends photos to this computer, in your own Wi-Fi
+Comment[de]=Das Handy scannt einen QR-Code und schickt Fotos an diesen PC, im eigenen WLAN
+Exec=privos-shell phone
+Icon=privos-phone
+Terminal=false
+Categories=System;Utility;
+Keywords=phone;photo;photos;pictures;import;camera;iphone;android;transfer;qr;
+Keywords[de]=Handy;Foto;Fotos;Bilder;Kamera;iPhone;Android;Telefon;QR;

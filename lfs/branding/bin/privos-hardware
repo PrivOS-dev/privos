@@ -1,0 +1,41 @@
+#!/usr/bin/python3 -I
+"""privos-hardware - what this computer tells programs about its hardware
+
+    privos-hardware             in words
+    privos-hardware --json      for the settings: everything that was found, as one line of JSON
+
+It looks the way any program can look, without rights: into /proc and /sys, at the processor itself (CPUID), at OpenGL and Vulkan. Something else than
+what is really there can be told in Settings > Hardware Spoof (docs/HARDWARE-SPOOF.md). Never answers "real or not": it cannot know."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.environ.get("PRIVOS_SPOOF_LIB", "/usr/lib/privos/spooflib"))
+import look
+
+
+def main(argv):
+    if argv not in ([], ["--json"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    d = look.look(look.node())
+    if argv:
+        print(json.dumps(d))
+        return 0
+    c, a, b = d["cpu"], d["asked"], d["board"]
+    rows = [("Processor", c["name"]), ("  when it is asked itself", a.get("cpu", "")),
+            ("  cores, threads, L3 cache", "%d, %d, %d MB" % (c["cores"], c["threads"], c["l3all"] // 1024)),
+            ("Graphics card (OpenGL)", a.get("gl", "")), ("  (Vulkan)", ", ".join(a.get("vk") or [])), ("  number on the bus", ", ".join(d["cards"])),
+            ("Memory", "%.1f GiB" % (d["ram"] / 1048576)),
+            ("Mainboard", " ".join(x for x in (b.get("board_vendor", ""), b.get("board_name", "")) if x)),
+            ("  firmware", " ".join(x for x in (b.get("bios_vendor", ""), b.get("bios_version", ""), b.get("bios_date", "")) if x))]
+    rows += [("Serial number: " + n["kind"], n["name"] + ": " + n["number"]) for n in d["numbers"]]
+    rows += [("Network address: " + ("Wi-Fi" if n["wifi"] else "cable"), n["name"] + ": " + n["address"]) for n in d["net"]]
+    for name, value in rows:
+        if value:
+            print("%-28s %s" % (name, value))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,11 @@
+#!/bin/bash
+# Gettext-1.0
+# PKG: Gettext-1.0
+./configure --prefix=/usr    \
+            --disable-static \
+            --docdir=/usr/share/doc/gettext-1.0
+
+make
+
+make install
+chmod -v 0755 /usr/lib/preloadable_libintl.so

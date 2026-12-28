@@ -1,0 +1,18 @@
+#!/bin/sh
+# PrivOS start screen on tty1 (the unit getty@tty1.service runs this instead of a plain getty).
+# Any problem ends in the normal text login - never in a dead console.
+# (login quits unless stderr is a terminal too: the unit sends stderr to the journal, so point it at the tty)
+text_login() { exec /usr/sbin/agetty --noreset --noclear - "${TERM:-linux}" 2>&0; }
+# Escape hatch: add privos.start=text to the kernel command line (GRUB: e) for the old text login
+grep -qw 'privos.start=text' /proc/cmdline 2>/dev/null && text_login
+mkdir -p /run/privos
+# Crashes before the screen appears (python or the framebuffer broken): after 3 quick tries fall back to the text login
+n=$(cat /run/privos/start-tries 2>/dev/null || echo 0)
+case "$n" in ''|*[!0-9]*) n=0 ;; esac
+if [ "$n" -ge 3 ]; then rm -f /run/privos/start-tries; text_login; fi
+echo $((n + 1)) > /run/privos/start-tries
+# Nothing of a Private (RAM-only) session may survive it: erase what an ended one left, before the menu shows
+[ -x /usr/lib/privos/private ] && /usr/lib/privos/private cleanup >/dev/null 2>&1
+# and the apps, which have control groups of their own (privos-run), end with the session they were started in
+timeout 8 systemctl stop privosapps.slice >/dev/null 2>&1
+exec /usr/bin/python3 -I /usr/lib/privos/ui/main.py "$@"

@@ -1,0 +1,445 @@
+#!/usr/bin/python3 -I
+"""graphics - who draws the desktop, the graphics card or the processor?
+
+    graphics check          at every start of the computer (privos-graphics.service): tries the card and writes what came out into RESULT
+    graphics session        for one desktop that starts (privos-graphics.socket; privos-session is at the other end)
+    graphics auto | cpu     as root: what the owner wants (privos-gfxmode). auto also ends safe graphics, from the next start on
+
+A graphics driver can fail in many ways, and only on the computer it runs on: it crashes, it draws rubbish, it stops the whole computer. So the card is
+tried first, by a small program without rights that draws a picture and compares it with what has to come out (gfx-try), before anybody logs in. And the
+first desktop that a card draws is on probation. In STATE stands how it went, for exactly this kernel, this Mesa and these cards; after an update that
+changes one of them everything is tried anew.
+
+    new       nothing is known yet
+    testing   gfx-try runs. Still there at the next start: it has stopped the computer          -> bad (hang)
+    trying    the first desktop runs. Still there at the next start: the computer was switched off without an end, because it hung or because there was
+              nothing to see                                                                    -> bad (off)
+    good      a desktop ran for two minutes
+    bad       the processor draws, until something changes or the owner wants to try again. why: crash hang wrong failed (gfx-try), start (the desktop did not
+              come up), crashed (it died twice), off, short (three desktops in a row that were ended within a minute: perhaps nobody saw anything)
+
+What privos-session says, one word per line: begin (the answer: "card [DEVICES]", "soft" = the processor has to draw although there is a driver, or "auto" =
+there is nothing to decide), up, end, failed (it did not come up), crashed (it died at once or twice; the processor draws now). Settings says: want auto | want cpu.
+No names, no times: nothing here says who did what when."""
+import fcntl
+import glob
+import grp
+import hashlib
+import json
+import os
+import pwd
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+ROOT = os.environ.get('PRIVOS_ROOT', '')                        # (tests)
+STATE = ROOT + '/var/lib/privos/graphics.json'
+RESULT = ROOT + '/run/privos/graphics.json'
+TRY = ROOT + '/usr/lib/privos/gfx-try'
+PROBATION, SHORT, SHORTS = 120, 60, 3                          # seconds until a new driver counts as good; a desktop shorter than this is suspicious, three of them are too many
+PATIENCE = 15                                                  # seconds for gfx-try (it ends itself after 12)
+if ROOT:
+    PROBATION, SHORT, PATIENCE = (float(v) for v in os.environ.get('PRIVOS_GRAPHICS_TIMES', '120 60 15').split())
+TROUBLE = ('crash', 'hang', 'wrong', 'failed')
+
+
+def read(path, default=''):
+    try:
+        with open(path, errors='replace') as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def load(path):
+    try:
+        d = json.loads(read(path) or '{}')
+        return d if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+
+def store(path, data, mode=0o644):
+    """whole or not at all, and on the disk before this returns: the computer may stop at any moment"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.new'
+    with open(tmp, 'w') as f:
+        os.fchmod(f.fileno(), mode)
+        json.dump(data, f, indent=1)
+        f.write('\n')
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    d = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+class Gone(Exception):
+    """the computer is shut down"""
+
+
+def stop(*_):
+    raise Gone
+
+
+class Locked:
+    """one at a time: reading STATE, thinking and writing it"""
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(RESULT), exist_ok=True)
+        self.f = open(RESULT + '.lock', 'w')
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+
+    def __exit__(self, *_):
+        self.f.close()
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the cards
+def cards():
+    """the graphics cards that can show a picture, in the order in which the desktop takes them: the one of the firmware first, or the one with the
+    built-in screen; the first one draws"""
+    out = []
+    for d in glob.glob(ROOT + '/sys/class/drm/card*'):
+        name = os.path.basename(d)
+        ports = [p for p in glob.glob(d + '/' + name + '-*') if '-Writeback-' not in p]
+        if not re.fullmatch(r'card\d+', name) or not ports:
+            continue
+        dev = d + '/device'
+        there = [os.path.basename(p) for p in ports if read(p + '/status') == 'connected']
+        node = sorted(os.path.basename(p) for p in glob.glob(dev + '/drm/renderD*'))
+        out.append({'card': name, 'render': node[0] if node else '', 'driver': os.path.basename(os.path.realpath(dev + '/driver')) if os.path.exists(dev + '/driver') else '',
+                    'id': ':'.join(read(dev + '/' + n)[2:] for n in ('vendor', 'device')) if os.path.exists(dev + '/vendor') else '', 'monitors': len(there),
+                    '_': (-sum(bool(re.match(name + r'-(eDP|LVDS|DSI)-', p)) for p in there), read(dev + '/boot_vga') != '1', os.path.realpath(d))})
+    out.sort(key=lambda c: c['_'])
+    for c in out:
+        del c['_']
+    return out
+
+
+SHORT_NAMES = {'10de': 'NVIDIA', '1002': 'AMD', '8086': 'Intel', '15ad': 'VMware', '1af4': 'virtio', '1234': 'QEMU', '102b': 'Matrox', '1a03': 'ASPEED'}
+
+
+def name(ident):
+    """10de:2d04 -> NVIDIA GeForce RTX 5060 Ti"""
+    vendor, _, device = ident.partition(':')
+    if not device:
+        return ''
+    who, what, inside = SHORT_NAMES.get(vendor, ''), '', False
+    try:
+        with open(ROOT + '/usr/share/hwdata/pci.ids', errors='replace') as f:
+            for line in f:
+                if line.startswith(vendor + '  '):
+                    inside, who = True, who or line[6:].strip()
+                elif inside and line.startswith('\t' + device + '  '):
+                    what = line[7:].strip()
+                    break
+                elif inside and line[0] not in '\t#\n':
+                    break
+    except OSError:
+        pass
+    m = re.search(r'\[(.+)\]', what)                           # (GB206 [GeForce RTX 5060 Ti]: the name that people know)
+    return ('%s %s' % (who, m[1] if m else what)).strip() or ident
+
+
+def key(cs):
+    """what a state counts for: another one after every update that has to do with the picture, and with other cards"""
+    h = hashlib.sha256(read(ROOT + '/proc/sys/kernel/version').encode())
+    mesa = glob.glob(ROOT + '/usr/lib/libgallium-*.so')
+    for p in sorted(mesa + glob.glob(ROOT + '/usr/lib/libvulkan_*.so') + glob.glob(ROOT + '/usr/lib/libaquamarine.so.*.*.*') + glob.glob(ROOT + '/usr/bin/Hyprland')):
+        st = os.stat(p)
+        h.update(('%s %d %d\n' % (os.path.basename(p), st.st_size, st.st_mtime)).encode())
+    return ' / '.join([read(ROOT + '/proc/sys/kernel/osrelease'), ' '.join(sorted(os.path.basename(p)[len('libgallium-'):-3] for p in mesa)), h.hexdigest()[:12]]
+                      + sorted(c['id'] or c['driver'] or c['card'] for c in cs if c['render']))
+
+
+def try_card(c):
+    """lets gfx-try draw with this card -> into c: result (ok none crash hang wrong failed) and what it said"""
+    env = {'PATH': '/usr/bin', 'HOME': '/nonexistent', 'MESA_SHADER_CACHE_DISABLE': 'true'}
+    who = {} if ROOT or os.geteuid() else {'user': 65534, 'group': 65534, 'extra_groups': []}
+    said = {}
+    p = subprocess.Popen([TRY, '/dev/dri/' + c['render']], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, start_new_session=True, **who)
+    try:
+        out = p.communicate(timeout=PATIENCE)[0].decode('ascii', 'replace')
+        code = p.returncode
+        said = json.loads(out) if out.startswith('{') else {}
+        c['result'] = {0: 'ok', 2: 'none', 3: 'wrong', -signal.SIGALRM: 'hang'}.get(code, 'crash' if code < 0 else 'failed')
+    except subprocess.TimeoutExpired:
+        p.kill()                                                # (it may be stuck in the kernel for good: nobody waits for it)
+        p.returncode = -9
+        c['result'] = 'hang'
+    except ValueError:
+        c['result'] = 'failed'
+    c.update({k: str(said.get(k, ''))[:200] for k in ('what', 'renderer')}, gl=str(said.get('driver', ''))[:40])
+    return c['result']
+
+
+def choose(cs):
+    """-> draw, force, why, devices. cs: the cards with their results"""
+    good = [c for c in cs if c.get('result') == 'ok']
+    plain = [c for c in cs if not c['render']]                 # (nothing to draw with: a virtual machine, a server board, the picture of the firmware)
+    left = [c for c in cs if c['render'] and c.get('result') != 'ok']
+    if not good:
+        return 'cpu', bool(left), ('broken' if any(c['result'] in TROUBLE for c in left) else 'driver') if left else 'none', ''
+    if any(c['monitors'] for c in left):                       # a monitor is at a card that cannot draw: the processor can, for all of them
+        return 'cpu', True, 'broken' if any(c['result'] in TROUBLE for c in left if c['monitors']) else 'driver', ''
+    if any(c['monitors'] for c in plain) and not any(c['monitors'] for c in good):
+        return 'cpu', True, 'none', ''                         # (the monitor is at the card that cannot draw)
+    order = good + plain
+    return 'card', False, '', '' if order == cs else ':'.join('/dev/dri/' + c['card'] for c in order)
+
+
+def wait_for_cards():
+    """the drivers of the cards are loaded a few seconds into the start"""
+    if ROOT or 'nomodeset' in read('/proc/cmdline').split():
+        return
+    subprocess.run(['udevadm', 'settle', '--timeout=90'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pci = [d for d in glob.glob('/sys/bus/pci/devices/*') if read(d + '/class').startswith('0x03')]
+    end = time.time() + 8
+    while pci and time.time() < end and not any(os.path.isdir(d + '/drm') for d in pci):
+        time.sleep(0.5)
+    time.sleep(0.3)
+
+
+def boot_safe(undo=False):
+    """will the computer start with safe graphics (chosen by privos-gfxwatch or privos-gfxmode)? undo: not any more"""
+    line = b'\nsaved_entry=privos-safe\n'
+    try:
+        with open(ROOT + '/boot/grub/grubenv', 'r+b' if undo else 'rb') as f:
+            text = f.read(65536)
+            if undo and line in text:                          # (the file keeps its size: the start program reads it that way)
+                f.seek(0)
+                f.write(text.replace(line, b'\n') + b'#' * (len(line) - 1))
+                f.flush()
+                os.fsync(f.fileno())
+                return False
+            return line in text
+    except OSError:
+        return False
+
+
+def check(st=None):
+    """tries what has to be tried -> what is written into RESULT. (inside Locked)"""
+    disk = load(STATE)
+    st = st or dict(disk)
+    cs = cards()
+    k = key(cs)
+    if st.get('key') != k:
+        st = {'want': st.get('want', 'auto'), 'key': k, 'state': 'new', 'why': '', 'short': 0}
+    safe = 'nomodeset' in read(ROOT + '/proc/cmdline').split()
+    if not safe and st['state'] in ('testing', 'trying'):
+        st.update(state='bad', why='hang' if st['state'] == 'testing' else 'off')
+    draw, force, why, devices = 'cpu', any(c['render'] for c in cs), '', ''
+    if safe:
+        why = 'safe'
+    elif not force:
+        why = 'none'
+    elif st['want'] == 'cpu':
+        why = 'wanted'
+    elif st['state'] == 'bad':
+        why = st['why']
+    else:
+        was = st['state']
+        if was != 'good':
+            disk = dict(st, state='testing')
+            store(STATE, disk)
+        try:
+            for c in cs:
+                if c['render'] and try_card(c) in ('crash', 'wrong', 'failed'):
+                    try_card(c)                                 # (once more: it may have been too early)
+        except Gone:                                            # (the computer is shut down: that says nothing about the driver)
+            store(STATE, st)
+            raise
+        draw, force, why, devices = choose(cs)
+        if why == 'broken':
+            why = next(c['result'] for c in cs if c.get('result') in TROUBLE)
+            if was != 'good':
+                st.update(state='bad', why=why)
+    if st != disk and (disk or any(c['render'] for c in cs)):
+        store(STATE, st)
+    for c in cs:
+        c['name'] = name(c['id'])
+    r = {'draw': draw, 'force': force, 'why': why, 'devices': devices, 'want': st['want'], 'state': st['state'], 'key': k,
+         'safe': boot_safe(), 'cards': cs}
+    store(RESULT, r)
+    return r
+
+
+def want(what):
+    with Locked():
+        if what == 'auto' and boot_safe():
+            boot_safe(undo=True)
+            try:
+                os.remove(ROOT + '/var/lib/privos/gfxwatch-restarted')          # (privos-gfxwatch may step in again)
+            except OSError:
+                pass
+        st = load(STATE)
+        st['want'] = what
+        if what == 'auto' and st.get('state') == 'bad':
+            st.update(state='new', why='', short=0)
+        if st.get('state') in (None, 'testing', 'trying') and 'key' in st:
+            st['state'] = 'new'
+        store(STATE, st)
+        return check(st)
+
+
+# -------------------------------------------------------------------------------------------------------------------------------- one desktop
+def allowed(conn):
+    """root, and whoever may use the switches of Settings (the group gatewayctl): not the guest of the Private session"""
+    uid = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+    if uid == 0 or ROOT:
+        return True
+    try:
+        who = pwd.getpwuid(uid)
+        return grp.getgrnam('gatewayctl').gr_gid in os.getgrouplist(who.pw_name, who.pw_gid)
+    except (KeyError, OSError):
+        return False
+
+
+class Words:
+    """what the other side says, word by word"""
+
+    def __init__(self, conn):
+        self.conn, self.buf = conn, b''
+
+    def next(self, wait):
+        """-> a line, '' when nothing came in that time, None when nobody is there any more"""
+        end = time.monotonic() + wait
+        while b'\n' not in self.buf:
+            rest = end - time.monotonic()
+            if rest <= 0 or not select.select([self.conn], [], [], rest)[0]:
+                return ''
+            try:
+                got = self.conn.recv(256)
+            except OSError:
+                got = b''
+            if not got or len(self.buf) > 1000:
+                return None
+            self.buf += got
+        line, _, self.buf = self.buf.partition(b'\n')
+        return line.decode('ascii', 'replace').strip()
+
+
+def update(state=None, why=None, short=None, result=None):
+    """the state of the driver that is in use now"""
+    with Locked():
+        st = load(STATE)
+        r = load(RESULT)
+        if not st or st.get('key') != r.get('key'):
+            return
+        if state:
+            st['state'] = state
+        if why is not None:
+            st['why'] = why
+        if short is not None:
+            st['short'] = short
+        store(STATE, st)
+        r.update(result or {}, state=st['state'])
+        store(RESULT, r)
+
+
+def desktop(say, words):
+    """a desktop starts: who draws it, and how does it go?"""
+    end = time.monotonic() + 25
+    while not load(RESULT) and time.monotonic() < end:         # (somebody was quicker than the test of the card)
+        time.sleep(0.2)
+    r = load(RESULT)
+    if r.get('draw') != 'card':
+        say('soft' if r.get('force') else 'auto')
+        return
+    answer = ('card ' + r['devices']).strip()
+    if r.get('state') != 'new':
+        say(answer)
+        return
+    up = None
+    try:
+        update('trying')
+        say(answer)
+        while True:
+            word = words.next(3600 if up is None else max(0, up + PROBATION - time.monotonic()))
+            if word == '' and up is not None:
+                update('good', '', 0)
+                return
+            if word == 'up':
+                up = up or time.monotonic()
+            elif word in ('failed', 'crashed'):
+                return fail(word)
+            elif word in ('end', None):
+                break
+    except Gone:                                               # (an orderly end, too)
+        pass
+    lasted = 0 if up is None else time.monotonic() - up
+    if lasted >= PROBATION:
+        update('good', '', 0)
+    elif lasted >= SHORT:
+        update('new', '', 0)
+    else:
+        n = load(STATE).get('short', 0) + 1
+        if n >= SHORTS:
+            update('bad', 'short', 0)
+        else:
+            update('new', '', n)
+
+
+def fail(word):
+    """the card could not do it, and the processor draws now"""
+    why = {'failed': 'start'}.get(word, word)
+    update('bad', why, 0, {'draw': 'cpu', 'force': True, 'why': why, 'devices': ''})
+
+
+def session():
+    conn = socket.socket(fileno=os.dup(0))
+    words = Words(conn)
+
+    def say(line):
+        try:
+            conn.sendall(line.encode() + b'\n')
+        except OSError:
+            pass
+    try:
+        word = words.next(10)
+        if word == 'begin':
+            desktop(say, words)
+        elif word in ('failed', 'crashed'):
+            fail(word)
+        elif word in ('want auto', 'want cpu'):
+            if allowed(conn):
+                want(word[5:])
+                say('ok')
+            else:
+                say('no')
+    except Gone:
+        pass
+    return 0
+
+
+def main(argv):
+    signal.signal(signal.SIGTERM, stop)
+    if argv == ['check']:
+        wait_for_cards()
+        with Locked():
+            r = check()
+        print('graphics: %s%s' % (r['draw'], ' (%s)' % r['why'] if r['why'] else ''), *('%s %s %s: %s %s %s' % (c['card'], c['driver'], c['id'], c.get('result', '-'), c.get('gl', ''), c.get('what', ''))
+                                                                                         for c in r['cards']), sep='\n  ')
+        return 0
+    if argv == ['session']:
+        return session()
+    if argv in (['auto'], ['cpu']):
+        want(argv[0])
+        return 0
+    print(__doc__.split('\n\n')[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Gone:
+        sys.exit(0)

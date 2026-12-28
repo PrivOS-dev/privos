@@ -1,0 +1,33 @@
+# What opens what (installed as /usr/share/applications/mimeapps.list). What the programs of the system can show, they open. An app from
+# Flathub does not take a kind of file over just because it was installed: it opens the kinds that nothing here can show (an MP4 video, an
+# office file), and what you give to it. Your own choice comes before everything in this file:
+#   gio mime application/pdf                                shows which programs can open it, and which one does
+#   gio mime application/pdf org.gnome.Papers.desktop       changes it (written to ~/.config/mimeapps.list)
+# A kind that is not listed is looked up by its parents (source code and JSON are "text/plain"), then by the MimeType lines of all programs.
+
+[Default Applications]
+inode/directory=privos-files.desktop;
+x-scheme-handler/http=zen-open.desktop;
+x-scheme-handler/https=zen-open.desktop;
+text/html=zen-open.desktop;
+application/xhtml+xml=zen-open.desktop;
+text/xml=zen-open.desktop;
+application/xml=zen-open.desktop;
+application/pdf=zen-open.desktop;
+image/png=zen-open.desktop;
+image/jpeg=zen-open.desktop;
+image/gif=zen-open.desktop;
+image/webp=zen-open.desktop;
+image/avif=zen-open.desktop;
+image/bmp=zen-open.desktop;
+image/svg+xml=zen-open.desktop;
+image/vnd.microsoft.icon=zen-open.desktop;
+video/webm=zen-open.desktop;
+audio/webm=zen-open.desktop;
+audio/ogg=zen-open.desktop;
+audio/flac=zen-open.desktop;
+audio/mpeg=zen-open.desktop;
+text/plain=vim.desktop;
+# a script is shown, never run ("kitty +open", which knows scripts too, offers to run them)
+application/x-shellscript=vim.desktop;
+application/x-sh=vim.desktop;

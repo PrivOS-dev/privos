@@ -1,0 +1,20 @@
+#!/bin/sh
+# privos-wallpaper - the wallpaper of this desktop session (the session starts it): the angel in grey; in rose with the word PRIVATE in the
+# Private session, in teal with the word GATEWAY in the Gateway desktop - unless a picture was chosen in Settings > Appearance
+# (~/.config/privos/wallpaper: line 1 = the picture, line 2 = how it fills the screen). Replaces itself with swaybg, which then stays
+# running as the wallpaper.
+d=/usr/share/backgrounds/privos
+img=$d/default.png
+if [ "$(id -un)" = guest ] && [ -e "$d/private.png" ]; then
+  img=$d/private.png
+elif [ "$(cat /run/privos/role 2>/dev/null)" = gateway ] && [ -e "$d/gateway.png" ]; then
+  img=$d/gateway.png
+fi
+mode=fill
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}/privos/wallpaper
+if [ -r "$cfg" ]; then
+  { IFS= read -r pic; IFS= read -r m; } < "$cfg"
+  case "$m" in stretch|fit|fill|center|tile) mode=$m ;; esac
+  case "$pic" in /*) [ -f "$pic" ] && [ -r "$pic" ] && img=$pic ;; esac
+fi
+exec swaybg -i "$img" -m "$mode"

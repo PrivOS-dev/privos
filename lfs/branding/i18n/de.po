@@ -1,0 +1,301 @@
+# German translation of the PrivOS message catalog (see branding/i18n/i18n.sh).
+# Edit this file, then rebuild with ./stage2.sh config (msgfmt runs there).
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: PrivOS 0.1.0\n"
+"PO-Revision-Date: 2026-12-23 12:00+0000\n"
+"Last-Translator: PrivOS\n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Usage:"
+msgstr "Aufruf:"
+
+msgid "show the current language"
+msgstr "aktuelle Sprache anzeigen"
+
+msgid "set your language"
+msgstr "Sprache für dein Konto setzen"
+
+msgid "set the system default (root only)"
+msgstr "Systemstandard setzen (nur root)"
+
+#, sh-format
+msgid "The locale ${loc} is not installed."
+msgstr "Das Locale ${loc} ist nicht installiert."
+
+#, sh-format
+msgid "Current language: $name ($loc)"
+msgstr "Aktuelle Sprache: $name ($loc)"
+
+msgid "Available languages: en (English), de (Deutsch)"
+msgstr "Verfügbare Sprachen: en (English), de (Deutsch)"
+
+msgid "Only root can change the system default language."
+msgstr "Nur root kann die Standardsprache des Systems ändern."
+
+#, sh-format
+msgid "System default language set to $name. Accounts without a personal choice use it from their next login."
+msgstr "Systemstandard ist jetzt $name. Konten ohne eigene Wahl verwenden ihn ab der nächsten Anmeldung."
+
+#, sh-format
+msgid "Language set to $name. It applies at your next login (or run: exec bash -l)."
+msgstr "Sprache auf $name gestellt. Sie gilt ab der nächsten Anmeldung (oder sofort mit: exec bash -l)."
+
+msgid "Kernel"
+msgstr "Kernel"
+
+#, sh-format
+msgid "kernel lockdown: $mode"
+msgstr "Kernel-Lockdown: $mode"
+
+msgid "kernel lockdown is off"
+msgstr "Kernel-Lockdown ist aus"
+
+#, sh-format
+msgid "security module active: $m"
+msgstr "Sicherheitsmodul aktiv: $m"
+
+#, sh-format
+msgid "security module missing: $m"
+msgstr "Sicherheitsmodul fehlt: $m"
+
+#, sh-format
+msgid "$key is $val (expected $want)"
+msgstr "$key ist $val (erwartet: $want)"
+
+#, sh-format
+msgid "boot parameter: $p"
+msgstr "Boot-Parameter: $p"
+
+#, sh-format
+msgid "boot parameter missing: $p"
+msgstr "Boot-Parameter fehlt: $p"
+
+msgid "Network"
+msgstr "Netzwerk"
+
+#, sh-format
+msgid "network mode: $netmode"
+msgstr "Netzwerkmodus: $netmode"
+
+msgid "IPv6 is disabled"
+msgstr "IPv6 ist abgeschaltet"
+
+msgid "IPv6 is enabled"
+msgstr "IPv6 ist eingeschaltet"
+
+msgid "the settings of the VPN are damaged: nothing gets out (Settings > VPN)"
+msgstr "Die Einstellungen des VPN sind beschädigt: Es geht nichts hinaus (Einstellungen > VPN)"
+
+msgid "VPN in front of Tor: $vpnname"
+msgstr "VPN vor Tor: $vpnname"
+
+msgid "the VPN $vpnname is on, but its tunnel is missing: nothing gets out"
+msgstr "Das VPN $vpnname ist an, aber sein Tunnel fehlt: Es geht nichts hinaus"
+
+msgid "the firewall lets Tor past the VPN!"
+msgstr "Die Firewall lässt Tor am VPN vorbei!"
+
+msgid "the firewall lets nothing out but the VPN"
+msgstr "Die Firewall lässt nichts hinaus außer dem VPN"
+
+msgid "firewall loaded (default policy: drop)"
+msgstr "Firewall geladen (Standardregel: verwerfen)"
+
+msgid "no firewall rules loaded!"
+msgstr "keine Firewall-Regeln geladen!"
+
+msgid "firewall: run as root to check it"
+msgstr "Firewall: zum Prüfen als root ausführen"
+
+msgid "Tor runs on the gateway VM (no local Tor)"
+msgstr "Tor läuft auf der Gateway-VM (kein lokaler Tor)"
+
+msgid "Tor is running"
+msgstr "Tor läuft"
+
+msgid "Tor is not running"
+msgstr "Tor läuft nicht"
+
+#, sh-format
+msgid "listening on a non-local address: $a"
+msgstr "lauscht auf einer nicht-lokalen Adresse: $a"
+
+msgid "sshd waits on the ssh0 card only (key login, no password)"
+msgstr "sshd wartet nur auf der ssh0-Karte (Anmeldung per Schlüssel, kein Passwort)"
+
+msgid "nothing listens outside localhost"
+msgstr "nichts lauscht außerhalb von localhost"
+
+msgid "Accounts and files"
+msgstr "Konten und Dateien"
+
+msgid "only the expected setuid programs (su, passwd)"
+msgstr "nur die erwarteten setuid-Programme (su, passwd)"
+
+#, sh-format
+msgid "unexpected setuid program: $f"
+msgstr "unerwartetes setuid-Programm: $f"
+
+#, sh-format
+msgid "account without a password: $acct (it must set one at its first login)"
+msgstr "Konto ohne Passwort: $acct (es muss bei der ersten Anmeldung eins setzen)"
+
+msgid "Memory"
+msgstr "Speicher"
+
+#, sh-format
+msgid "$used MB of $total MB in use"
+msgstr "$used MB von $total MB belegt"
+
+msgid "compressed RAM swap (zram) is active"
+msgstr "komprimierter RAM-Swap (zram) ist aktiv"
+
+msgid "compressed RAM swap (zram) is not active"
+msgstr "komprimierter RAM-Swap (zram) ist nicht aktiv"
+
+msgid "Services"
+msgstr "Dienste"
+
+msgid "no failed services"
+msgstr "keine fehlgeschlagenen Dienste"
+
+#, sh-format
+msgid "service failed: $u"
+msgstr "Dienst fehlgeschlagen: $u"
+
+#, sh-format
+msgid "Result: no problems found ($warn note(s))."
+msgstr "Ergebnis: keine Probleme gefunden ($warn Hinweis(e))."
+
+#, sh-format
+msgid "Result: $bad problem(s), $warn note(s)."
+msgstr "Ergebnis: $bad Problem(e), $warn Hinweis(e)."
+
+#, sh-format
+msgid "Please set a password for $user:"
+msgstr "Bitte ein Passwort für $user festlegen:"
+
+msgid "Please run this as the normal user ('user'), not as root."
+msgstr "Bitte als normaler Benutzer ('user') starten, nicht als root."
+
+msgid "Please start it on a console (Ctrl+Alt+F1..F6), not over the serial port."
+msgstr "Bitte auf einer Konsole starten (Strg+Alt+F1..F6), nicht über die serielle Schnittstelle."
+
+#, sh-format
+msgid "$XDG_RUNTIME_DIR is missing (tmpfiles)"
+msgstr "$XDG_RUNTIME_DIR fehlt (tmpfiles)"
+
+msgid "Start the desktop:"
+msgstr "Desktop starten:"
+
+msgid "The session did not start. Press any key to go back."
+msgstr "Die Sitzung wurde nicht gestartet. Zum Zurückgehen eine Taste drücken."
+
+msgid "Change the language:"
+msgstr "Sprache ändern:"
+
+msgid "Check the system:"
+msgstr "System prüfen:"
+
+msgid "apps that use the VPN instead of Tor: $apps"
+msgstr "Apps, die das VPN statt Tor nutzen: $apps"
+
+msgid "apps without internet: $apps"
+msgstr "Apps ohne Internet: $apps"
+
+msgid "the service for apps does not answer"
+msgstr "der Dienst für Apps antwortet nicht"
+
+msgid "this user may not do that"
+msgstr "dieser Benutzer darf das nicht"
+
+msgid "behind a Tor gateway VM everything goes through that VM"
+msgstr "hinter einer Tor-Gateway-VM läuft alles über diese VM"
+
+msgid "that is not root's password"
+msgstr "das ist nicht das Root-Passwort"
+
+msgid "too many wrong passwords: wait a minute"
+msgstr "zu viele falsche Passwörter: warte eine Minute"
+
+msgid "root has no password yet"
+msgstr "root hat noch kein Passwort"
+
+msgid "that is not the name of an app"
+msgstr "das ist kein Name einer App"
+
+msgid "there is no app with this name"
+msgstr "es gibt keine App mit diesem Namen"
+
+msgid "the program is not installed"
+msgstr "das Programm ist nicht installiert"
+
+msgid "the program can be changed by other users than root: it may not use the VPN"
+msgstr "das Programm kann nicht nur von root geändert werden: Es darf das VPN nicht nutzen"
+
+msgid "programs for the terminal always go through Tor"
+msgstr "Programme fürs Terminal laufen immer über Tor"
+
+msgid "the firewall did not take the rule"
+msgstr "die Firewall hat die Regel nicht angenommen"
+
+msgid "it did not work (journalctl -u \"privos-apps@*\" says why)"
+msgstr "es hat nicht geklappt (journalctl -u \"privos-apps@*\" sagt, warum)"
+
+msgid "more than one app fits"
+msgstr "mehr als eine App passt"
+
+msgid "%s did not start"
+msgstr "%s ist nicht gestartet"
+
+msgid "The service for apps does not answer, and this app has a rule. Restart the computer."
+msgstr "Der Dienst für Apps antwortet nicht, und für diese App gibt es eine Regel. Starte den PC neu."
+
+msgid "%s has no internet"
+msgstr "%s hat kein Internet"
+
+msgid "It is set to use the VPN, and no VPN is on (Settings > VPN)."
+msgstr "Sie soll das VPN nutzen, aber es ist keins an (Einstellungen > VPN)."
+
+msgid "Its program is not the one that was allowed to use the VPN. Choose Tor for it in Settings > Apps, then the VPN again."
+msgstr "Ihr Programm ist nicht das, dem das VPN erlaubt wurde. Wähle in Einstellungen > Apps erst Tor, dann wieder das VPN."
+
+msgid "Its program was not found."
+msgstr "Ihr Programm wurde nicht gefunden."
+
+msgid "The firewall did not take its rule."
+msgstr "Die Firewall hat ihre Regel nicht angenommen."
+
+msgid "Something went wrong: journalctl -u \"privos-apps@*\" says what."
+msgstr "Etwas ist schiefgegangen: journalctl -u \"privos-apps@*\" sagt, was."
+
+msgid "No app has a rule and none runs: everything goes through Tor."
+msgstr "Keine App hat eine Regel und keine läuft: Alles geht über Tor."
+
+msgid "no internet"
+msgstr "kein Internet"
+
+msgid "runs"
+msgstr "läuft"
+
+msgid "No VPN is on: apps that use it have no internet."
+msgstr "Es ist kein VPN an: Apps, die es nutzen, haben kein Internet."
+
+msgid "the desktop itself"
+msgstr "der Desktop selbst"
+
+msgid "ended"
+msgstr "beendet"
+
+msgid "Nobody talks to anybody."
+msgstr "Niemand spricht mit jemandem."
+
+msgid "root's password"
+msgstr "Root-Passwort"

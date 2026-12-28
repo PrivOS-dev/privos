@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs a program in a terminal window: xdg-terminal-exec PROGRAM [ARGUMENTS].
+# GLib looks for a command of this name when it starts a program that needs a terminal (vim, for a text file opened in PrivOS Files).
+if command -v kitty >/dev/null; then exec privos-run kitty -- kitty "$@"; fi
+exec foot "$@"

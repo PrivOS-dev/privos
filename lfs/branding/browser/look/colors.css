@@ -1,0 +1,124 @@
+/* PrivOS: the colours, the font and the straight corners of the desktop (shell/Theme.qml) for Zen's own windows and pages.
+   No rule in these files reaches a website, or a frame that a website filled: no site can see how this browser looks
+   (tools/browsertest.py, step "look"). Nearly everything is said with Zen's and Mozilla's own colour names and nothing is hidden:
+   a new Zen that calls something else at worst shows it in a colour of its own. */
+@-moz-document url-prefix("chrome:"), regexp("about:(?!blank|srcdoc|reader).*") {
+  :root {
+    --privos-black: #000000;
+    --privos-glass: rgb(0 0 0 / 0.42);                    /* the window where nothing is written: a dark pane one sees the desktop through */
+    --privos-glass-more: rgb(0 0 0 / 0.6);                /* on top of that where something is written */
+    --privos-raised: #0c0c0c;
+    --privos-hover: #161616;
+    --privos-line: #2a2a2a;
+    --privos-field: #5c5c5c;                              /* the edge of a field or box one can tick: light enough to be found */
+    --privos-dim: #747474;
+    --privos-sub: #9b9b9b;
+    --privos-text: #c6c6c6;
+    --privos-light: #f0f0f0;
+    --privos-edge: rgb(240 240 240 / 0.25);               /* around what lies over something else: menus, the search */
+    --privos-red: #cf7078;
+    --privos-green: #9cc3a4;
+    --privos-amber: #d8b36a;
+
+    /* the greys and the accent that everything else is mixed from (Mozilla's greys have a touch of violet) */
+    --color-gray-0: var(--privos-light) !important;
+    --color-gray-20: #d8d8d8 !important;
+    --color-gray-30: var(--privos-text) !important;
+    --color-gray-50: var(--privos-sub) !important;
+    --color-gray-60: var(--privos-dim) !important;
+    --color-gray-70: var(--privos-line) !important;
+    --color-gray-80: var(--privos-raised) !important;
+    --color-gray-90: var(--privos-black) !important;
+    --color-gray-100: var(--privos-black) !important;
+    --color-accent-primary: var(--privos-light) !important;
+    --color-accent-primary-hover: #ffffff !important;
+    --color-accent-primary-active: var(--privos-text) !important;
+    --color-accent-primary-selected: var(--privos-light) !important;
+    --color-accent-attention: var(--privos-amber) !important;
+
+    --text-color: var(--privos-text) !important;
+    --text-color-error: var(--privos-red) !important;
+    --text-color-accent-primary-selected: var(--privos-black) !important;
+    --background-color-canvas: var(--privos-black) !important;
+    --background-color-box: var(--privos-raised) !important;
+    --background-color-box-info: var(--privos-raised) !important;
+    --background-color-list-item-hover: var(--privos-hover) !important;
+    --background-color-critical: #241315 !important;
+    --background-color-warning: #241e12 !important;
+    --background-color-success: #151e17 !important;
+    --background-color-information: var(--privos-hover) !important;
+    --border-color: var(--privos-line) !important;
+    --border-color-interactive: var(--privos-field) !important;
+    --border-color-selected: var(--privos-light) !important;
+    --border-color-error: var(--privos-red) !important;
+    --icon-color: var(--privos-text) !important;
+    --icon-color-critical: var(--privos-red) !important;
+    --icon-color-warning: var(--privos-amber) !important;
+    --icon-color-success: var(--privos-green) !important;
+    --icon-color-information: var(--privos-sub) !important;
+    --link-color: var(--privos-light) !important;
+    --link-color-hover: #ffffff !important;
+    --link-color-active: var(--privos-text) !important;
+    --focus-outline-color: var(--privos-light) !important;
+
+    --button-background-color: var(--privos-hover) !important;
+    --button-background-color-hover: var(--privos-line) !important;
+    --button-background-color-active: #3a3a3a !important;
+    --button-text-color: var(--privos-text) !important;
+    --button-background-color-primary: var(--privos-light) !important;
+    --button-background-color-primary-hover: #ffffff !important;
+    --button-background-color-primary-active: var(--privos-text) !important;
+    --button-text-color-primary: var(--privos-black) !important;
+    --button-background-color-destructive: var(--privos-red) !important;
+    --button-background-color-destructive-hover: #dd868d !important;
+    --button-background-color-destructive-active: #b95f67 !important;
+    --button-text-color-destructive: var(--privos-black) !important;
+    --input-background-color: var(--privos-raised) !important;
+    --input-text-color: var(--privos-text) !important;
+    --card-border-color: var(--privos-line) !important;
+    --card-box-shadow: none !important;
+    --card-box-shadow-hover: none !important;
+    --panel-background-color: var(--privos-black) !important;
+    --panel-border-color: var(--privos-edge) !important;
+    --panel-separator-color: var(--privos-line) !important;
+    --panel-text-color: var(--privos-text) !important;
+    --panel-box-shadow: none !important;
+    --popup-box-shadow: none !important;
+    --popup-border-color: var(--privos-edge) !important;
+    --sidebar-background-color: var(--privos-raised) !important;
+    --sidebar-text-color: var(--privos-text) !important;
+    --table-background-color: var(--privos-black) !important;
+    --table-row-background-color-alternate: var(--privos-raised) !important;
+    --table-header-background-color: var(--privos-line) !important;
+    --table-header-text-color: var(--privos-light) !important;
+  }
+  *, *::before, *::after {
+    font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace !important;
+    border-radius: 0 !important;
+    corner-shape: round !important;                       /* (Zen draws its round corners with this one) */
+  }
+  ::selection {
+    background-color: var(--privos-light) !important;
+    color: var(--privos-black) !important;
+  }
+  img[src*="/illustrations/"] {
+    filter: grayscale(1) !important;                      /* the big drawings: the fox on the error pages, the shield in the settings */
+  }
+}
+/* The developer tools have greys of their own. The colours of the code stay: they mean something. */
+@-moz-document url-prefix("chrome://devtools/") {
+  :root:not(.theme-light) {
+    --grey-60: #3a3a3a !important;
+    --grey-70: var(--privos-line) !important;
+    --grey-80: var(--privos-hover) !important;
+    --grey-90: var(--privos-raised) !important;
+    --theme-body-background: var(--privos-black) !important;
+    --theme-sidebar-background: var(--privos-black) !important;
+    --theme-toolbar-background: var(--privos-raised) !important;
+    --theme-toolbar-background-hover: var(--privos-hover) !important;
+    --theme-toolbar-alternate-background: var(--privos-raised) !important;
+    --theme-toolbar-hover: var(--privos-hover) !important;
+    --theme-selection-background: #3a3a3a !important;
+    --theme-selection-background-hover: var(--privos-hover) !important;
+  }
+}

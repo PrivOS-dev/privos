@@ -1,0 +1,50 @@
+#!/bin/bash
+# PrivOS: start the Hyprland session on this Linux console (as the normal user, not as root).
+. /usr/lib/privos/i18n.sh
+if [ "$(id -u)" = 0 ]; then
+  _e "Please run this as the normal user ('user'), not as root." >&2
+  exit 1
+fi
+case "$(tty)" in
+  /dev/tty[0-9]*) ;;
+  *)
+    _e 'Please start it on a console (Ctrl+Alt+F1..F6), not over the serial port.' >&2
+    exit 1 ;;
+esac
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+if [ ! -d "$XDG_RUNTIME_DIR" ]; then
+  _fe '$XDG_RUNTIME_DIR is missing (tmpfiles)' >&2
+  exit 1
+fi
+# Private session (the guest): temporary files go to its RAM home as well
+if [ "$(id -un)" = guest ]; then export TMPDIR=$HOME/tmp; mkdir -p "$TMPDIR"; fi
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland
+export LIBSEAT_BACKEND=seatd
+# Flatpak apps (docs/FLATPAK.md): their desktop entries and icons are exported into the user's installation, and the launcher finds
+# them through XDG_DATA_DIRS. The two folders are made now, empty: the shell can only watch a folder that exists when it starts, and an
+# app installed later would otherwise not show up in the launcher until the next login (measured). Not in the Private session.
+export XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+if [ "$(id -un)" != guest ]; then
+  _fp="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share"
+  mkdir -p "$_fp/applications" "$_fp/icons/hicolor" 2>/dev/null || true
+  unset _fp
+  export FLATPAK_BINARY=/usr/lib/privos/bin/flatpak       # the program that the entries start: it gives every app a group of its own (privos-run)
+fi
+export XCURSOR_THEME=plume-pixel XCURSOR_SIZE=24
+# how many processor cores there are: "auto" animations are full on four or more, lighter on a smaller computer (hyprland.lua, Theme.qml)
+export PRIVOS_CPUS=$(nproc 2>/dev/null || echo 2)
+# the connectors of the graphics cards (card1-DP-1 card1-HDMI-A-1 ...): what Settings writes for Hyprland looks at them, so that a screen that is
+# switched off there is on all the same while no other one is plugged in (HyprConf.qml)
+PRIVOS_CONNECTORS=$(for c in /sys/class/drm/card*-*; do [ -e "$c/status" ] && printf '%s ' "${c##*/}"; done)
+export PRIVOS_CONNECTORS
+# The folder for downloads (~/.config/user-dirs.dirs says where it is): file windows offer it and apps get it by that name, so it has to be there
+_dl=$(sed -n 's|^XDG_DOWNLOAD_DIR="$HOME/\(..*\)"$|\1|p' "${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs" 2>/dev/null | tail -n 1)
+if [ -n "$_dl" ] && [ ! -d "$HOME/$_dl" ]; then mkdir -p -m 700 "$HOME/$_dl" 2>/dev/null || true; fi
+unset _dl
+# what a graphics driver keeps in ~/.cache of the programs it has built for the card (Mesa would take up to 1 GB); the Private session lives in memory
+if [ "$(id -un)" = guest ]; then export MESA_SHADER_CACHE_MAX_SIZE=64M; else export MESA_SHADER_CACHE_MAX_SIZE=256M; fi
+# privos-session starts Hyprland and looks after it: who draws (the graphics card or the processor), and what happens when it crashes (docs/HARDWARE.md).
+# The shell (notifications, tray) needs a D-Bus session bus; there is no PAM/logind session that would start one.
+session=/usr/lib/privos/privos-session
+[ -x "$session" ] || session=Hyprland
+if command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- "$session"; else exec "$session"; fi

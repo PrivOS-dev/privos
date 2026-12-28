@@ -1,0 +1,217 @@
+#!/usr/bin/python3 -I
+"""privos-gfxwatch - a graphics driver that fails must not leave the computer without a screen.
+
+At the start the screen is the firmware's framebuffer (the UEFI "GOP" or the BIOS video mode, driven by simpledrm). A few seconds
+later udev loads the real driver of the graphics card (i915, amdgpu, nouveau, ...). That driver first takes the screen away from the
+firmware and only then starts the hardware. If it then fails (missing firmware, an unsupported chip, a bug), nothing is left: no
+picture, no text console, a black screen that never changes. This happens on real computers all the time.
+
+This program runs in the background at every start. When the drivers have had their time and there is no screen (no framebuffer
+and no working text console) on a computer that has a graphics card, it makes the next start use the "safe graphics" entry of the
+boot menu (the kernel option nomodeset: no graphics driver, the firmware's picture stays) and restarts the computer, once.
+
+    privos-gfxwatch            (run by privos-gfxwatch.service; as root)
+    privos-gfxwatch --check    only say what it sees, change nothing
+    privos-gfxmode             shows and changes the choice
+
+It does nothing when the kernel was started with nomodeset or privos.gfxwatch=off, when there is no graphics card, or when
+/etc/privos/no-gfxwatch exists. It never restarts twice in a row: if the safe start did not come either, the next start is left
+alone, so there is never a loop.
+
+A monitor that is switched off looks like no monitor to many graphics cards (DisplayPort), and then a driver that works makes no framebuffer
+either: it comes when the first monitor is switched on. That is no failure, so the program waits for it. But a driver that works and does not
+FIND the monitor looks the same from here. So when a whole start has passed without a picture, the next one that has none is a failure too."""
+import glob
+import os
+import re
+import subprocess
+import sys
+import time
+
+GRUBENV = '/boot/grub/grubenv'
+SAFE_ENTRY = 'privos-safe'
+STATE = '/var/lib/privos'
+NOTE = STATE + '/gfxwatch.txt'                  # what it saw the last time it acted (for a bug report; no personal data)
+TRIED = STATE + '/gfxwatch-restarted'           # exists after a restart made by this program, until a start (safe or not) has a screen
+DARK = STATE + '/gfxwatch-no-monitor'           # exists while no monitor has been seen since the start
+SETTLE = 90                                     # seconds udev may need to load the drivers
+GRACE = 8                                       # seconds more for a driver that finishes after udev did
+
+
+def say(msg):
+    print('privos-gfxwatch: ' + msg, flush=True)
+    try:
+        with open('/dev/kmsg', 'w') as f:
+            f.write('privos-gfxwatch: ' + msg + '\n')
+    except OSError:
+        pass
+
+
+def read(path, default=''):
+    try:
+        with open(path, errors='replace') as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def graphics_cards():
+    """PCI display controllers: [(address, 'vendor:device', driver or '')]."""
+    out = []
+    for d in sorted(glob.glob('/sys/bus/pci/devices/*')):
+        if not read(d + '/class').startswith('0x03'):
+            continue
+        drv = os.path.basename(os.path.realpath(d + '/driver')) if os.path.islink(d + '/driver') else ''
+        out.append((os.path.basename(d), '%s:%s' % (read(d + '/vendor').strip()[2:], read(d + '/device').strip()[2:]), drv))
+    return out
+
+
+def working_consoles():
+    """Names of the text consoles that are bound: the VGA text mode and the framebuffer console are the ones that show something."""
+    names = []
+    for c in sorted(glob.glob('/sys/class/vtconsole/vtcon*')):
+        name = read(c + '/name').strip()
+        if read(c + '/bind').strip() == '1' and re.search(r'VGA|frame buffer', name):
+            names.append(name)
+    return names
+
+
+def framebuffers():
+    return sorted(os.path.basename(p) for p in glob.glob('/sys/class/graphics/fb[0-9]*'))
+
+
+def has_screen():
+    return bool(framebuffers() or working_consoles())
+
+
+def monitors_off():
+    """A graphics driver works, and nothing is connected to any of its connectors ("Writeback" is no connector but a way to read the picture back)."""
+    states = [read(p).strip() for p in glob.glob('/sys/class/drm/card*-*/status') if '-Writeback-' not in p]
+    return bool(states) and all(s == 'disconnected' for s in states)
+
+
+def forget(*files):
+    for f in files:
+        if os.path.exists(f):
+            os.remove(f)
+
+
+def kernel_lines():
+    """The kernel messages that tell why a graphics driver failed (root only)."""
+    try:
+        out = subprocess.run(['dmesg', '--notime'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pat = re.compile(r'probe with driver .* failed|\[drm\].*(ERROR|error|failed)|drm.*(fail|firmware)|firmware.*(fail|not found|load)|'
+                     r'nouveau|amdgpu.*(fail|error|ERROR)|i915.*(fail|error|ERROR)|simpledrm|simple-framebuffer|dummy device|vgaarb', re.I)
+    return [l[:220] for l in out.splitlines() if pat.search(l)][-40:]
+
+
+def report(why):
+    cards = graphics_cards()
+    lines = ['privos-gfxwatch: %s' % why, 'time: %s (uptime %s s)' % (time.strftime('%Y-%m-%d %H:%M:%S'), read('/proc/uptime').split('.')[0]),
+             'kernel: ' + read('/proc/sys/kernel/osrelease').strip(),
+             'framebuffers: %s   consoles: %s' % (', '.join(framebuffers()) or 'none', ', '.join(working_consoles()) or 'none')]
+    for addr, ids, drv in cards:
+        lines.append('graphics card %s [%s] driver: %s' % (addr, ids, drv or 'none'))
+    lines.append('--- kernel messages')
+    lines += kernel_lines()
+    return '\n'.join(lines) + '\n'
+
+
+def grubenv(*args):
+    return subprocess.run(['grub-editenv', GRUBENV, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+
+
+def remember_safe():
+    """Writes saved_entry=privos-safe into the boot loader's environment block; True only if it can be read back."""
+    try:
+        if not os.path.exists(GRUBENV):
+            grubenv('create')
+        r = grubenv('set', 'saved_entry=' + SAFE_ENTRY)
+        if r.returncode != 0:
+            return False
+        return ('saved_entry=' + SAFE_ENTRY) in grubenv('list').stdout.split('\n')
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def other_version():
+    """True: this is a version that privos-update starts only once, to see whether it works. The next start is the usual one by itself"""
+    this = re.search(r'(?:^|\s)privos\.build=(\d+)', read('/proc/cmdline'))
+    usual = re.search(r'^set privos_build="(\d+)"', read('/boot/grub/builds.cfg'), re.M)
+    return bool(this and usual and this.group(1) != usual.group(1))
+
+
+def main(argv):
+    check = '--check' in argv
+    cmdline = read('/proc/cmdline').split()
+    if not check:
+        if 'nomodeset' in cmdline:
+            # the safe start itself (or the owner asked for it): the boot loader did what we asked, so a later failure may restart again
+            forget(TRIED, DARK)
+            return 0
+        if 'privos.gfxwatch=off' in cmdline or os.path.exists('/etc/privos/no-gfxwatch'):
+            return 0
+    cards = graphics_cards()
+    if not cards:
+        if check:
+            print('no graphics card on the PCI bus: nothing to watch')
+        return 0
+    if not check:
+        subprocess.run(['udevadm', 'settle', '--timeout=%d' % SETTLE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + (0 if check else GRACE)
+    while not has_screen() and time.time() < end:
+        time.sleep(0.5)
+    if has_screen():
+        if check:
+            print('there is a screen: framebuffers %s, consoles %s' % (framebuffers() or 'none', working_consoles() or 'none'))
+        else:
+            forget(TRIED, DARK)                                # the start after a restart has a screen: the next failure may restart again
+        return 0
+    why = 'no screen (no framebuffer, no text console) although the computer has a graphics card'
+    if monitors_off():
+        if check:
+            print('the graphics driver works, but no monitor is switched on (or none is found)')
+            return 0
+        if not os.path.exists(DARK):
+            os.makedirs(STATE, exist_ok=True)
+            with open(DARK, 'w') as f:
+                f.write('1\n')
+            say('no monitor is switched on, or the graphics driver does not find it: waiting for one')
+            while not has_screen():
+                time.sleep(2)
+            forget(TRIED, DARK)
+            return 0
+        os.remove(DARK)
+        why = 'no monitor was found, not in the start before this one either'
+    text = report(why)
+    if check:
+        print(text, end='')
+        return 1
+    os.makedirs(STATE, exist_ok=True)
+    with open(NOTE, 'w') as f:
+        f.write(text)
+    if other_version():
+        say('no screen in this version: restarting, and the one before it comes back (privos-update)')
+        subprocess.run(['sync'])
+        subprocess.run(['systemctl', '--no-block', 'reboot'])
+        return 1
+    if os.path.exists(TRIED):
+        # we restarted before and this start is a normal one again (the boot loader ignored saved_entry) and has no screen either:
+        # restarting again would be a loop. Choose "safe graphics" in the boot menu (hold Shift or press Esc at the start).
+        say('still no screen after the restart: the boot loader did not use the safe entry. Not restarting again (see %s)' % NOTE)
+        return 1
+    if not remember_safe():
+        say('no screen, but the boot loader cannot remember a choice (%s): not restarting' % GRUBENV)
+        return 1
+    with open(TRIED, 'w') as f:
+        f.write('1\n')
+    say('no screen: the graphics driver left nothing behind. Restarting with safe graphics (privos-gfxmode auto goes back).')
+    subprocess.run(['sync'])
+    subprocess.run(['systemctl', '--no-block', 'reboot'])
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

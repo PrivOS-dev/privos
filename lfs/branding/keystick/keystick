@@ -1,0 +1,324 @@
+#!/usr/bin/python3 -I
+"""keystick - the root side of Settings > Privacy and security > Key of the disk (docs/INSTALL.md, "The key stick")
+
+    keystick session          one window of the settings: a line of JSON in, a line of JSON out (privos-keystick.socket)
+    keystick seen DEVICE      does this stick open the disk that PrivOS runs from? (the device manager asks, for the next line)
+    keystick gone             such a stick was pulled out: locks the screen or switches off, as the owner has chosen (privos-keystick-gone.service)
+
+What opens the disk is in its header (stick.py). /var/lib/privos/keys.json has the names: slot -> kind, name and id of the stick, when it was made."""
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for _d in ('/usr/lib/privos/install', os.path.join(HERE, '..', 'install'), HERE):
+    if os.path.isdir(_d):
+        sys.path.insert(0, _d)
+import stick
+
+NAMES = '/var/lib/privos/keys.json'
+CONFIG = '/var/lib/privos/keystick.json'            # {"pulled": "lock" | "off"}; not there: nothing happens
+PULLED = ('nothing', 'lock', 'off')
+
+
+class Refused(Exception):
+    """what: a word, the settings have the sentence"""
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def store(path, data):
+    tmp = path + '.new'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _line(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+def disk():
+    """-> (the encrypted partition that this system runs from, its number), or ('', '')"""
+    dev = os.stat('/').st_dev
+    d = '/sys/dev/block/%d:%d' % (os.major(dev), os.minor(dev))
+    m = re.match(r'CRYPT-LUKS2-([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})-', _line(d + '/dm/uuid'))
+    below = os.listdir(d + '/slaves') if m else []
+    return ('/dev/' + below[0], '-'.join(m.groups())) if len(below) == 1 else ('', '')
+
+
+def plugged():
+    """the disks that are there now: another stick is another number, also under the same name"""
+    out, folder = [], stick.ROOT + '/sys/block/'
+    for n in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not re.match(r'(zram|ram|loop|dm-)', n):
+            out.append((n, _line(folder + n + '/diskseq'), _line(folder + n + '/size')))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the settings
+class Session:
+    def __init__(self):
+        self.open = False                           # root's password was right, in this connection
+        self.fresh = ''                             # an emergency code that is shown but does not count yet
+
+    def look(self):
+        """reads the header of the disk, the names, and the sticks that are plugged in"""
+        self.luks, number = disk()
+        if not self.luks:
+            return False
+        import privos_install as pi
+        self.head = stick.header(self.luks)
+        slots, saved = self.head['slots'], load(NAMES)
+        self.names = {n: saved.get(str(n)) if isinstance(saved.get(str(n)), dict) and saved[str(n)].get('kind') == k else {'kind': k} for n, k in slots.items()}
+        self.sticks = []
+        for d in pi.list_disks():
+            s = pi.stick_state(d)
+            if not s or s['why'] == 'live' or any(q['path'] == self.luks for q in d['partitions']):
+                continue
+            try:
+                key = stick.read_key(d['path'], number)
+            except OSError:
+                key = None
+            slot = None
+            if key:
+                ident = stick.key_id(key[1])
+                slot = next((n for n, v in self.names.items() if v.get('id') == ident), None)
+                if slot is None and key[0] == 'stick':              # (the names are lost: such a key can be tried at once)
+                    slot = next((n for n, k in slots.items() if k == 'stick' and stick.opens(self.luks, key[1], n) == n), None)
+                    if slot is not None:
+                        self.names[slot].update(id=ident, name=self.names[slot].get('name') or d['model'])
+            self.sticks.append({'path': d['path'], 'name': d['model'], 'size': d['size'], 'seq': _line(stick.ROOT + '/sys/block/%s/diskseq' % os.path.basename(d['path'])), 'why': s['why'],
+                                'boots': s['boots'], 'slot': slot, 'old': bool(key) and slot is None, 'key': key})
+        return True
+
+    def state(self):
+        if not self.look():
+            return {'ok': True, 'encrypted': False, 'unlocked': self.open}
+        here = {s['slot'] for s in self.sticks}
+        return {'ok': True, 'encrypted': True, 'unlocked': self.open, 'pulled': load(CONFIG).get('pulled', 'nothing'),
+                'ways': [{'slot': n, 'kind': k or 'phrase', 'name': self.names[n].get('name') or '', 'made': self.names[n].get('made') or 0, 'here': n in here}
+                         for n, k in sorted(self.head['slots'].items())],
+                'sticks': [{k: v for k, v in s.items() if k != 'key'} for s in self.sticks],
+                'ready': [s['slot'] for s in self.sticks if s['slot'] is not None and s['key'][0] == 'stick']}
+
+    def save(self):
+        """the names of what is in the header now"""
+        slots = stick.header(self.luks)['slots']
+        store(NAMES, {str(n): self.names.get(n) or {'kind': k} for n, k in slots.items()})
+
+    def way_in(self, typed, but=()):
+        """What opens the disk now, through another slot than these: a stick that is plugged in, what was typed, or both together"""
+        slots = {n: k for n, k in self.head['slots'].items() if n not in but}
+        for s in self.sticks:
+            if s['slot'] in slots and s['key'][0] == 'stick' and stick.opens(self.luks, s['key'][1], s['slot']) == s['slot']:
+                return s['key'][1]
+        if not typed:
+            raise Refused('need')
+        for s in self.sticks:
+            if s['slot'] in slots and s['key'][0] == 'both':
+                data = stick.secret('both', *s['key'][1:], typed)
+                if stick.opens(self.luks, data, s['slot']) == s['slot']:
+                    return data
+        code = stick.clean_code(typed)
+        for n, k in slots.items():
+            data = code if k == 'code' else typed if k in ('phrase', '') else ''
+            if data and stick.opens(self.luks, data.encode(), n) == n:
+                return data.encode()
+        raise Refused('have')
+
+    def make(self, req):
+        """the key of this disk on a stick, a new one each time -> the place of what it replaces"""
+        kind, phrase = req.get('kind'), req.get('phrase') or ''
+        s = next((s for s in self.sticks if s['path'] == req.get('path') and s['seq'] == req.get('seq')), None)
+        if kind not in ('stick', 'both') or not isinstance(phrase, str):
+            raise Refused('what')
+        if not s or s['why'] not in ('', 'empty', 'whole', 'early', 'taken'):
+            raise Refused('stick')
+        if s['why'] and req.get('erase') is not True:
+            raise Refused('erase')
+        if kind == 'both' and len(phrase) < 8:
+            raise Refused('short')
+        have = self.way_in(req.get('have'))
+        if req.get('erase') is True:
+            import privos_install as pi
+            stick.erase(s['path'], pi.make_fat32)
+        key = os.urandom(stick.KEY)
+        slot = stick.add(self.luks, have, kind, stick.secret(kind, key, phrase))
+        try:
+            stick.write_key(s['path'], kind, self.head['uuid'], key)
+            if stick.read_key(s['path'], self.head['uuid']) != (kind, key):
+                raise stick.StickError('write')
+        except (stick.StickError, OSError):
+            stick.remove(self.luks, slot)
+            raise
+        self.names[slot] = {'kind': kind, 'name': s['name'], 'id': stick.key_id(key), 'made': int(time.time())}
+        return [s['slot']] if s['slot'] is not None else []
+
+    def new(self, kind, data, have):
+        """a code or a passphrase"""
+        self.names[stick.add(self.luks, self.way_in(have), kind, stick.secret(kind, phrase=data))] = {'kind': kind, 'made': int(time.time())}
+
+    def change(self, req):
+        what, have = req.get('do'), req.get('have') or ''
+        if not isinstance(have, str):
+            raise Refused('what')
+        slots = self.head['slots']
+        if what == 'make':
+            gone = self.make(req)
+        elif what == 'code':                                        # shown now; it counts when it was written down
+            self.fresh = stick.new_code()
+            return {'code': self.fresh}
+        elif what == 'code-keep':
+            if not self.fresh:
+                raise Refused('what')
+            gone = [n for n, k in slots.items() if k == 'code']
+            self.new('code', self.fresh, have)
+            self.fresh = ''
+        elif what == 'phrase':
+            new, gone = req.get('new'), [req['slot']] if req.get('slot') is not None else []
+            if not isinstance(new, str) or len(new) < 8:
+                raise Refused('short')
+            if any(slots.get(n) not in ('phrase', '') for n in gone):
+                raise Refused('what')
+            self.new('phrase', new, have)
+        elif what == 'remove':
+            gone = [req.get('slot')]
+            if gone[0] not in slots or slots[gone[0]] == 'code':
+                raise Refused('what')
+            if not any(k in ('code', 'phrase', '') for n, k in slots.items() if n not in gone):
+                raise Refused('spare')                              # (sticks break: something that is not a stick has to be left)
+            self.way_in(have, gone)
+        elif what == 'pulled':
+            if req.get('what') not in PULLED:
+                raise Refused('what')
+            if req['what'] == 'nothing':
+                if os.path.exists(CONFIG):
+                    os.unlink(CONFIG)
+            else:
+                store(CONFIG, {'pulled': req['what']})
+            for s in self.sticks:                                   # (the device manager looks at those that are plugged in already)
+                subprocess.run(['udevadm', 'trigger', '--action=change', '--name-match=' + s['path']], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {}
+        else:
+            raise Refused('what')
+        for n in gone:
+            stick.remove(self.luks, n)
+            self.names.pop(n, None)
+            if what == 'remove':
+                for s in self.sticks:
+                    if s['slot'] == n and s['why'] != 'readonly':
+                        stick.forget_key(s['path'], self.head['uuid'])
+        self.save()
+        return {}
+
+    def answer(self, req):
+        what = req.get('do')
+        if what != 'state':
+            if 'password' in req or not self.open:
+                sys.path.insert(0, '/usr/lib/privos')
+                import rootpw
+                try:
+                    rootpw.check(req.get('password'))
+                except rootpw.Wrong as e:
+                    return {'ok': False, 'error': str(e)}
+                self.open = True
+            if what != 'unlock':
+                if not self.look():
+                    return {'ok': False, 'error': 'what'}
+                try:
+                    more = self.change(req)
+                    return self.state() | more
+                except Refused as e:
+                    return {'ok': False, 'error': str(e), 'unlocked': self.open}
+                except (stick.StickError, OSError) as e:
+                    print('keystick: %s' % e, file=sys.stderr)      # (the journal)
+                    return {'ok': False, 'error': e.what if isinstance(e, stick.StickError) else 'write', 'unlocked': self.open}
+        return self.state()
+
+
+def session(inp, out):
+    """Also says by itself what there is when a stick comes or goes: "event" is in that line."""
+    me, there = Session(), plugged()
+    buf, asked = b'', False
+    while True:
+        while b'\n' not in buf:
+            if select.select([inp], [], [], 1.0)[0]:
+                chunk = inp.read(65536)
+                if not chunk or len(buf) > 65536:
+                    return 0
+                buf += chunk
+            elif asked and plugged() != there:
+                subprocess.run(['udevadm', 'settle', '--timeout=5'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                there = plugged()
+                out.write((json.dumps(me.state() | {'event': True}) + '\n').encode())
+        line, _, buf = buf.partition(b'\n')
+        try:
+            req = json.loads(line)
+            ans = me.answer(req) if isinstance(req, dict) else {'ok': False, 'error': 'what'}
+        except ValueError:
+            ans = {'ok': False, 'error': 'what'}
+        asked = True
+        out.write((json.dumps(ans) + '\n').encode())
+
+
+# ------------------------------------------------------------------------------------------------ pulled out
+def seen(dev):
+    luks, number = disk()
+    if not luks:
+        return 1
+    try:
+        return 0 if stick.read_key(dev, number) else 1
+    except OSError:
+        return 1
+
+
+def gone():
+    what = load(CONFIG).get('pulled')
+    if what not in ('lock', 'off'):
+        return 0
+    time.sleep(0.3)
+    if any(seen(stick.ROOT + '/dev/' + n) == 0 for n, _seq, _size in plugged() if re.match(r'(sd|mmcblk)', n)):
+        print('keystick: another key stick is still plugged in')
+        return 0
+    print('keystick: the key stick was pulled out: %s' % {'lock': 'locking the screen', 'off': 'switching off'}[what])
+    sys.stdout.flush()
+    subprocess.run(['/usr/bin/privos-lock-all'], stdin=subprocess.DEVNULL)
+    if what == 'off':
+        return subprocess.run(['systemctl', '--no-block', 'poweroff'], stdin=subprocess.DEVNULL).returncode
+    return 0
+
+
+def main(argv):
+    if argv == ['session']:
+        signal.alarm(3600)
+        return session(os.fdopen(0, 'rb', buffering=0), os.fdopen(1, 'wb', buffering=0))
+    if len(argv) == 2 and argv[0] == 'seen':
+        return seen(argv[1])
+    if argv == ['gone']:
+        return gone()
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

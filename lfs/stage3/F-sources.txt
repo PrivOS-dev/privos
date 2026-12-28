@@ -1,0 +1,15 @@
+alsa-lib-1.2.16.1.tar.bz2 https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2
+alsa-ucm-conf-1.2.16.1.tar.bz2 https://www.alsa-project.org/files/pub/lib/alsa-ucm-conf-1.2.16.1.tar.bz2
+alsa-topology-conf-1.2.5.1.tar.bz2 https://www.alsa-project.org/files/pub/lib/alsa-topology-conf-1.2.5.1.tar.bz2
+alsa-utils-1.2.16.tar.bz2 https://www.alsa-project.org/files/pub/utils/alsa-utils-1.2.16.tar.bz2
+wireplumber_0.5.21.orig.tar.gz https://deb.debian.org/debian/pool/main/w/wireplumber/wireplumber_0.5.21.orig.tar.gz
+iwd-3.12.tar.xz https://www.kernel.org/pub/linux/network/wireless/iwd-3.12.tar.xz
+ell-0.83.tar.xz https://www.kernel.org/pub/linux/libs/ell/ell-0.83.tar.xz
+cryptsetup-2.8.9.tar.xz https://www.kernel.org/pub/linux/utils/cryptsetup/v2.8/cryptsetup-2.8.9.tar.xz
+popt-1.19.tar.gz https://ftp.osuosl.org/pub/rpm/popt/releases/popt-1.x/popt-1.19.tar.gz
+json-c-0.19.tar.gz https://github.com/json-c/json-c/releases/download/json-c-0.19-20260627/json-c-0.19.tar.gz
+LVM2.2.03.44.tgz https://sourceware.org/pub/lvm2/LVM2.2.03.44.tgz
+microcode-20261110.tar.gz https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/archive/refs/tags/microcode-20261110.tar.gz
+linux-firmware-20261124.tar.xz https://mirrors.edge.kernel.org/pub/linux/kernel/firmware/linux-firmware-20261124.tar.xz
+wireless-regdb-2026.09.03.tar.xz https://www.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz
+sof-bin-2026.09.2.tar.gz https://github.com/thesofproject/sof-bin/releases/download/v2026.09.2/sof-bin-2026.09.2.tar.gz

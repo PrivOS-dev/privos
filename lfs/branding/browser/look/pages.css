@@ -1,0 +1,7 @@
+/* PrivOS: the browser's own pages (settings, add-ons, "no connection" ...). Never a website, and never the empty page: websites use that one too. */
+@import url("colors.css");
+@-moz-document url-prefix("about:neterror"), url-prefix("about:certerror"), url-prefix("about:httpsonlyerror"), url-prefix("about:blocked"), url-prefix("about:config") {
+  .title {
+    fill: var(--privos-amber) !important;                 /* the warning triangle */
+  }
+}

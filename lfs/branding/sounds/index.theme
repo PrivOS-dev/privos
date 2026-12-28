@@ -1,0 +1,7 @@
+[Sound Theme]
+Name=PrivOS
+Comment=The sounds of PrivOS
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

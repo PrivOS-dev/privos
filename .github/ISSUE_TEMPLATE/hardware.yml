@@ -1,0 +1,51 @@
+name: Hardware report
+description: Tell us how PrivOS runs on your computer (it works, or it does not)
+body:
+  - type: markdown
+    attributes:
+      value: |
+        PrivOS has only been run in virtual machines so far, so a report from a real computer helps a lot, **also when everything works**.
+        Run `privos-hwinfo -o report.txt` in PrivOS and paste the content below. It has no names, serial numbers or addresses in it;
+        read it before you send it anyway.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "PrivOS 0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: The computer
+      description: Maker and model, or the main parts (processor, graphics, Wi-Fi chip).
+      placeholder: "for example: a laptop with a 12th gen Intel processor and an Intel Wi-Fi 6 card"
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How did you start it?
+      options:
+        - From the USB stick
+        - Installed on the disk
+        - Installed on the disk with disk encryption
+    validations:
+      required: true
+  - type: textarea
+    id: works
+    attributes:
+      label: What works
+      description: "Graphics, Wi-Fi, sound, microphone, touchpad, keyboard keys, brightness, sleep, ..."
+  - type: textarea
+    id: broken
+    attributes:
+      label: What does not work
+  - type: textarea
+    id: report
+    attributes:
+      label: The hardware report
+      description: "The content of the file from `privos-hwinfo -o report.txt`."
+      render: text
+    validations:
+      required: true

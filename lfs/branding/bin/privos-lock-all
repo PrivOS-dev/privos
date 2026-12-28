@@ -1,0 +1,87 @@
+#!/usr/bin/python3 -I
+"""privos-lock-all - lock the screen of every desktop session, as root.
+
+The service privos-sleep-lock.service runs this before the computer goes to sleep (suspend, lid closed, Standby in the power menu), so
+nobody who opens the lid sees the desktop without a password. The Private session has no password and is left alone (it is erased
+when it ends anyway). Every other user with a running shell gets `privos-shell lock` in his own session; one that does not answer within
+a few seconds is skipped, the computer must never fail to sleep because of this.
+
+    privos-lock-all           lock, then wait a moment so that the lock screen covers the screens before the computer sleeps
+    privos-lock-all --list    only say whose session would be locked"""
+import os
+import pwd
+import signal
+import sys
+import time
+
+GUEST = 'guest'
+WAIT = 3.0         # seconds one shell may take to answer
+SETTLE = 0.6       # seconds for the compositor to put the lock screen over the screens
+
+
+def sessions():
+    """[(pw entry, runtime dir)] of every user whose Quickshell is running."""
+    out = []
+    try:
+        names = sorted(os.listdir('/run/user'))
+    except OSError:
+        return out
+    for n in names:
+        if not n.isdigit() or int(n) < 1000:
+            continue
+        d = '/run/user/' + n
+        try:
+            pw = pwd.getpwuid(int(n))
+        except KeyError:
+            continue
+        if pw.pw_name != GUEST and os.path.isdir(d + '/quickshell'):
+            out.append((pw, d))
+    return out
+
+
+def lock(pw, rundir):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setsid()
+            os.setgroups(os.getgrouplist(pw.pw_name, pw.pw_gid))
+            os.setgid(pw.pw_gid)
+            os.setuid(pw.pw_uid)
+            os.chdir('/')
+            env = {'XDG_RUNTIME_DIR': rundir, 'HOME': pw.pw_dir, 'PATH': '/usr/bin:/usr/sbin', 'USER': pw.pw_name, 'LANG': 'C.UTF-8'}   # LANG: Qt warns about a C locale
+            os.execve('/usr/bin/privos-shell', ['privos-shell', 'lock', '--quiet'], env)      # --quiet: no lock sound right before the computer sleeps
+        finally:
+            os._exit(127)
+    end = time.time() + WAIT
+    while time.time() < end:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+        time.sleep(0.05)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    os.waitpid(pid, 0)
+    return False
+
+
+def main(argv):
+    found = sessions()
+    if argv[:1] == ['--list']:
+        for pw, d in found:
+            print('%s (%s)' % (pw.pw_name, d))
+        return 0
+    if os.geteuid() != 0:
+        print('privos-lock-all: needs root (the service runs it)', file=sys.stderr)
+        return 1
+    for pw, d in found:
+        if not lock(pw, d):
+            print('privos-lock-all: the shell of %s did not lock (not running any more?)' % pw.pw_name, file=sys.stderr)
+    if found:
+        time.sleep(SETTLE)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

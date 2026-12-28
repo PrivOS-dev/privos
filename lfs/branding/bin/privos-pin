@@ -1,0 +1,52 @@
+#!/usr/bin/python3 -I
+"""privos-pin - the PIN of the app lock (Settings > Privacy and security), used by the shell.
+
+    privos-pin set      reads a new PIN (4 to 12 digits) from its input and stores a fingerprint of it
+    privos-pin check    reads a PIN from its input: exit status 0 = right, 1 = wrong
+    privos-pin remove
+
+What is stored (~/.config/privos/app-pin, only for you) is a slow fingerprint (scrypt), not the PIN. A PIN is short, though: somebody
+who has that file and some knowledge can find it by trying. The app lock is for people who sit down at your desk, not for an attack."""
+import hashlib, hmac, os, re, sys
+
+FILE = os.path.join(os.environ.get('HOME', '/'), '.config/privos/app-pin')
+
+
+def slow(pin, salt):
+    return hashlib.scrypt(pin.encode(), salt=salt, n=1 << 15, r=8, p=1, maxmem=1 << 26, dklen=32)
+
+
+def main(argv):
+    if argv == ['remove']:
+        try:
+            os.unlink(FILE)
+        except FileNotFoundError:
+            pass
+        return 0
+    if argv not in (['set'], ['check']):
+        print(__doc__)
+        return 2
+    pin = sys.stdin.readline().strip()
+    if argv == ['set']:
+        if not re.fullmatch(r'[0-9]{4,12}', pin):
+            print('a PIN has 4 to 12 digits')
+            return 1
+        salt = os.urandom(16)
+        os.makedirs(os.path.dirname(FILE), exist_ok=True)
+        fd = os.open(FILE + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write('scrypt %s %s\n' % (salt.hex(), slow(pin, salt).hex()))
+        os.replace(FILE + '.new', FILE)
+        return 0
+    try:
+        with open(FILE) as f:
+            kind, salt, want = f.read().split()
+        return 0 if kind == 'scrypt' and hmac.compare_digest(slow(pin, bytes.fromhex(salt)), bytes.fromhex(want)) else 1
+    except (OSError, ValueError):
+        print('there is no PIN', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

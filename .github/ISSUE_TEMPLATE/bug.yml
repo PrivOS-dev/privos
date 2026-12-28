@@ -1,0 +1,45 @@
+name: Bug report
+description: Something does not work the way it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Two things first:
+
+        * **A security problem does not belong here.** It must be reported privately: see the Security tab of this repository
+          ("Report a vulnerability"), or `docs/SECURITY.md`.
+        * Do not paste passwords or other private data. The report of `privos-hwinfo` has no names, serial numbers or addresses in it.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "The VERSION lines of `cat /etc/os-release` (or the name of the file you downloaded)."
+      placeholder: "PrivOS 0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it run?
+      options:
+        - A virtual machine with QEMU/KVM
+        - A virtual machine with VirtualBox, VMware or another program
+        - A real computer, started from the USB stick
+        - A real computer, installed on its disk
+        - Somewhere else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you see, and what did you expect to see?
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Hardware report (when the problem could depend on the hardware)
+      description: "Run `privos-hwinfo -o report.txt` and paste the content."
+      render: text

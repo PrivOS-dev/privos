@@ -1,0 +1,45 @@
+#!/bin/sh
+# privos-battery - the charge of the computer's battery: "PERCENT STATE" (STATE: charging, discharging, full or unknown), and nothing
+# at all (exit status 1) when the computer has no battery. The bar of the shell calls this every few seconds.
+# Several batteries are added up, weighted by their size. A battery of a device (wireless mouse, phone, game pad: scope "Device") does
+# not count, neither does one that is not inserted. PRIVOS_SYSFS points the program at a fake /sys tree (tests).
+sys=${PRIVOS_SYSFS:-/sys}
+num() { case $1 in ''|*[!0-9]*) return 1 ;; esac; }       # a plain number? (the files can say anything while a battery is pulled out)
+n=0 epct=0 wpct=0 wsum=0 allfull=1 chg=0 dis=0 ful=0
+for b in "$sys"/class/power_supply/*; do
+  [ -r "$b/type" ] || continue
+  type= ; read -r type < "$b/type" 2>/dev/null
+  [ "$type" = Battery ] || continue
+  scope= ; [ -r "$b/scope" ] && read -r scope < "$b/scope" 2>/dev/null
+  [ "$scope" = Device ] && continue
+  present=1 ; [ -r "$b/present" ] && read -r present < "$b/present" 2>/dev/null
+  [ "$present" = 1 ] || continue
+  now= ; max= ; cap=
+  if [ -r "$b/energy_now" ] && [ -r "$b/energy_full" ]; then
+    read -r now < "$b/energy_now" 2>/dev/null ; read -r max < "$b/energy_full" 2>/dev/null
+  elif [ -r "$b/charge_now" ] && [ -r "$b/charge_full" ]; then
+    read -r now < "$b/charge_now" 2>/dev/null ; read -r max < "$b/charge_full" 2>/dev/null
+  fi
+  [ -r "$b/capacity" ] && read -r cap < "$b/capacity" 2>/dev/null
+  if num "$cap"; then pct=$cap
+  elif num "$now" && num "$max" && [ "$max" -gt 0 ]; then pct=$(( now * 100 / max ))
+  else continue
+  fi
+  [ "$pct" -gt 100 ] && pct=100
+  n=$(( n + 1 )) ; epct=$(( epct + pct ))
+  if num "$max" && [ "$max" -gt 0 ]; then wpct=$(( wpct + pct * max )) ; wsum=$(( wsum + max )); else allfull=0; fi
+  st= ; [ -r "$b/status" ] && read -r st < "$b/status" 2>/dev/null
+  case $st in
+    Charging) chg=1 ;;
+    Discharging) dis=1 ;;
+    Full|"Not charging") ful=1 ;;
+  esac
+done
+[ "$n" -gt 0 ] || exit 1
+if [ "$allfull" = 1 ] && [ "$wsum" -gt 0 ]; then pct=$(( wpct / wsum )); else pct=$(( epct / n )); fi
+if [ "$chg" = 1 ]; then state=charging
+elif [ "$dis" = 1 ]; then state=discharging
+elif [ "$ful" = 1 ]; then state=full
+else state=unknown
+fi
+printf '%d %s\n' "$pct" "$state"

@@ -1,0 +1,29 @@
+#!/bin/sh
+# privos-screenshot - takes a picture of the screen, saves it in ~/Pictures and tells the shell, which shows a small card (edit, copy, delete)
+#   privos-screenshot region        a part of the screen: drag a rectangle (Esc: no picture)       key: Print
+#   privos-screenshot screen        everything that is on the screens                              key: Shift+Print
+#   privos-screenshot copy FILE     puts a finished picture (PNG) into the clipboard and deletes the file (the editor of the shell does this)
+set -eu
+what=${1:-region}
+if [ "$what" = copy ]; then
+  wl-copy --type image/png < "$2"
+  rm -f -- "$2"
+  exit 0
+fi
+# the card of the last picture must not be on this one
+mark=${XDG_RUNTIME_DIR:-/tmp}/privos-shot
+if [ -e "$mark" ]; then rm -f -- "$mark"; privos-shell shot hide >/dev/null 2>&1 && sleep 0.05 || true; fi
+case "$what" in
+  region) area=$(slurp -b 00000080 -s 00000000 -c f0f0f0ff -w 1) || exit 0
+          [ -n "$area" ] || exit 0
+          set -- -g "$area" ;;
+  screen) set -- ;;
+  *)      echo "usage: privos-screenshot [region|screen]" >&2; exit 2 ;;
+esac
+mkdir -p "$HOME/Pictures"
+file=$HOME/Pictures/screenshot-$(date +%F-%H%M%S).png
+[ ! -e "$file" ] || file=${file%.png}-$$.png          # two pictures in one second
+grim "$@" "$file"
+privos-audio play screen-capture &
+: > "$mark"
+exec privos-shell shot taken "$file" >/dev/null 2>&1

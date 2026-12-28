@@ -1,0 +1,17 @@
+flatpak-1.18.6.tar.xz https://github.com/flatpak/flatpak/releases/download/1.18.6/flatpak-1.18.6.tar.xz
+flatpak-1.18.6.tar.xz.sha256sum https://github.com/flatpak/flatpak/releases/download/1.18.6/flatpak-1.18.6.tar.xz.sha256sum
+bubblewrap-0.13.1.tar.xz https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz
+xdg-dbus-proxy-0.1.9.tar.xz https://github.com/flatpak/xdg-dbus-proxy/releases/download/0.1.9/xdg-dbus-proxy-0.1.9.tar.xz
+libostree-2026.8.tar.xz https://github.com/ostreedev/ostree/releases/download/v2026.8/libostree-2026.8.tar.xz
+libseccomp-2.6.2.tar.gz https://github.com/seccomp/libseccomp/releases/download/v2.6.2/libseccomp-2.6.2.tar.gz
+libseccomp-2.6.2.tar.gz.asc https://github.com/seccomp/libseccomp/releases/download/v2.6.2/libseccomp-2.6.2.tar.gz.asc
+json-glib-1.10.8.tar.xz https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.8.tar.xz
+json-glib-1.10.8.sha256sum https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.8.sha256sum
+gpgme-2.3.1.tar.bz2 https://www.gnupg.org/ftp/gcrypt/gpgme/gpgme-2.3.1.tar.bz2
+gpgme-2.3.1.tar.bz2.sig https://www.gnupg.org/ftp/gcrypt/gpgme/gpgme-2.3.1.tar.bz2.sig
+libxmlb-0.3.30.tar.xz https://github.com/hughsie/libxmlb/releases/download/0.3.30/libxmlb-0.3.30.tar.xz
+libxmlb-0.3.30.tar.xz.asc https://github.com/hughsie/libxmlb/releases/download/0.3.30/libxmlb-0.3.30.tar.xz.asc
+libfyaml-0.9.6.tar.gz https://github.com/pantoniou/libfyaml/releases/download/v0.9.6/libfyaml-0.9.6.tar.gz
+AppStream-1.2.3.tar.xz https://www.freedesktop.org/software/appstream/releases/AppStream-1.2.3.tar.xz
+AppStream-1.2.3.tar.xz.asc https://www.freedesktop.org/software/appstream/releases/AppStream-1.2.3.tar.xz.asc
+pyparsing-3.3.4-py3-none-any.whl https://files.pythonhosted.org/packages/py3/p/pyparsing/pyparsing-3.3.4-py3-none-any.whl

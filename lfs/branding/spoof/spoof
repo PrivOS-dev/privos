@@ -1,0 +1,511 @@
+#!/usr/bin/python3 -I
+"""spoof - the root side of Settings > Hardware Spoof: programs are told other hardware than the one that is there
+
+    spoof load              at every start, before the device manager reads anything (privos-spoof.service)
+    spoof settled           the start has got through (privos-spoof-settled.service)
+    spoof session           one window of the settings (privos-spoof.socket): one line of JSON per question, one per answer
+    spoof serial DEVICE     for the device rules: the numbers of a disk that is asked directly (IMPORT{program})
+    spoof off               as root, also in the rescue system: back to the real hardware from the next start on
+
+What the owner has chosen is in CONFIG, already with every value that programs are to be told; "load" only has to hand it to the kernel (/proc/privos_spoof,
+arch/x86/kernel/privos_spoof.c), and the kernel takes it once in a start. Every part of it was made for one piece of hardware. When that is another one now
+(the disk sits in another computer), the part is left out, because it would not fit.
+
+While the values are in force nobody is told what is really there, this window included: that takes root's password.
+
+If a start with these values does not get through, the next one is done without them (TRYING is still there then)."""
+import glob
+import grp
+import json
+import os
+import re
+import secrets
+import signal
+import struct
+import subprocess
+import sys
+import xml.sax.saxutils
+
+sys.path.insert(0, os.environ.get("PRIVOS_SPOOF_LIB", "/usr/lib/privos/spooflib"))
+import look
+import parts
+
+ROOT = look.ROOT
+CONFIG = ROOT + "/var/lib/privos/spoof.json"
+TRYING = ROOT + "/var/lib/privos/spoof-trying"
+REAL = ROOT + "/run/privos/spoof-real.json"                    # what was there before the values came; for root only
+STATUS = ROOT + "/run/privos/spoof.json"                       # for the desktop user: is it in force, and why not
+KERNEL = ROOT + "/proc/privos_spoof"
+DRIRC = ROOT + "/run/privos/drirc"                             # /etc/drirc points to it: OpenGL and Vulkan of PrivOS
+APPS = ROOT + "/run/privos/spoof-apps"                         # the same for Flatpak apps (as variables: they do not see /etc/drirc)
+RULES = ROOT + "/run/udev/rules.d/59-privos-spoof.rules"
+LINKS = ROOT + "/run/systemd/network"
+PARTS = ("cpu", "gpu", "board", "ram", "numbers", "mac")
+MASK = (1 << 64) - 1
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def store(path, text, mode=0o600, group=None):
+    """whole or not at all, and on the disk before this returns"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w") as f:
+        if group and not ROOT:
+            os.fchown(f.fileno(), 0, grp.getgrnam(group).gr_gid)
+        os.fchmod(f.fileno(), mode)
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fd = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def store_json(path, data, mode=0o600, group=None):
+    store(path, json.dumps(data, indent=1) + "\n", mode, group)
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+# ---- the same serial numbers as the kernel makes them (spoof_text() in arch/x86/kernel/privos_spoof.c) ---------------------------------------------------
+
+def siphash(data, key):
+    """SipHash-2-4"""
+    def rot(x, b):
+        return (x << b | x >> 64 - b) & MASK
+
+    k0, k1 = struct.unpack("<QQ", key)
+    v = [k0 ^ 0x736f6d6570736575, k1 ^ 0x646f72616e646f6d, k0 ^ 0x6c7967656e657261, k1 ^ 0x7465646279746573]
+
+    def rounds(n):
+        a, b, c, d = v
+        for _ in range(n):
+            a = a + b & MASK; b = rot(b, 13) ^ a; a = rot(a, 32)
+            c = c + d & MASK; d = rot(d, 16) ^ c
+            a = a + d & MASK; d = rot(d, 21) ^ a
+            c = c + b & MASK; b = rot(b, 17) ^ c; c = rot(c, 32)
+        v[:] = a, b, c, d
+
+    whole = len(data) & ~7
+    for (m,) in struct.iter_unpack("<Q", data[:whole]):
+        v[3] ^= m; rounds(2); v[0] ^= m
+    m = int.from_bytes(data[whole:], "little") | (len(data) & 255) << 56
+    v[3] ^= m; rounds(2); v[0] ^= m
+    v[2] ^= 0xff; rounds(4)
+    return v[0] ^ v[1] ^ v[2] ^ v[3]
+
+
+def spoof_text(text, key):
+    b = text.encode("latin-1", "replace")
+    letters = [c for c in b if 65 <= c <= 90 or 97 <= c <= 122]
+    if not letters and not any(49 <= c <= 57 for c in b):
+        return text
+    size = 26 if any(c | 32 > 102 for c in letters) else 6
+    h, out = siphash(b, key), bytearray()
+    for i, c in enumerate(b):
+        r = siphash(struct.pack("<QQ", h, i >> 3), key) >> (i & 7) * 8 & 255
+        out.append(48 + r % 10 if 48 <= c <= 57 else 65 + r % size if 65 <= c <= 90 else 97 + r % size if 97 <= c <= 122 else c)
+    return out.decode("latin-1")
+
+
+def spoof_serial(text, key):
+    core = text.strip(" \n")
+    if re.match(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.\d\Z", core):
+        return text
+    kind = re.match(r"naa\.|eui\.|uuid\.|nvme\.|0x|0X|t10\.(?:.* )?", core)
+    head = kind[0] if kind and len(core) > kind.end() else ""
+    return text.replace(core, head + spoof_text(core[len(head):], key), 1)
+
+
+# ---- what is there, and what fits --------------------------------------------------------------------------------------------------------------------------
+
+def kernel():
+    """what the kernel can do and has got: {"on": "0", "cpuid": "all" | "name" | "no", "told": "1"}; {} when it cannot do this at all"""
+    return dict(line.split("=", 1) for line in look.read("/proc/privos_spoof").split("\n") if "=" in line)
+
+
+def nobody():
+    return {} if ROOT or os.geteuid() else {"user": 65534, "group": 65534, "extra_groups": []}
+
+
+def card_names(got):
+    """what OpenGL and Vulkan call the card (nothing when the processor draws)"""
+    gl, vk = str(got.get("gl", "")), [str(v) for v in got.get("vk") or []]
+    if re.search(r"llvmpipe|softpipe|swrast", gl):
+        gl = ""
+    vk = [v for v in vk if "llvmpipe" not in v]
+    return gl, vk[0] if vk else ""
+
+
+def signature(cpu):
+    return "%s %s/%s %s" % (cpu["vendor"], cpu["family"], cpu["model"], cpu["name"])
+
+
+def board_name(b):
+    return "%s / %s / %s" % (b.get("board_vendor", ""), b.get("board_name", ""), b.get("product_name", ""))
+
+
+def plan(real, names, cpuid):
+    """-> for every part what is really there, what else fits, what is recommended (None: it stays real) and, when nothing fits, why ("new": invented)"""
+    cpu, (gl, vk), b, new = real["cpu"], names, real["board"], {"id": "new", "name": ""}
+    out = {}
+    fit, best = parts.cpu_choices(cpu["name"], cpuid, cpu["l3"]) if cpuid != "no" else ([], None)
+    out["cpu"] = {"real": cpu["name"], "choices": fit, "best": best, "why": "vm" if cpuid == "no" and cpu.get("vm") else "no" if cpuid == "no" else "unknown"}
+    fit, best = parts.gpu_choices(gl, vk)
+    out["gpu"] = {"real": vk or gl, "choices": fit, "best": best, "why": "soft" if not vk and not gl else "last" if parts.gpu_known(gl, vk) else "unknown"}
+    fit, best = parts.board_choices(b, cpu["name"])
+    out["board"] = {"real": " ".join(x for x in (b.get("board_vendor", ""), b.get("board_name", "")) if x), "choices": fit, "best": best,
+                    "why": "laptop" if parts.is_laptop(b) else "unknown", "bios": " ".join(x for x in (b.get("bios_version", ""), b.get("bios_date", "")) if x)}
+    fit, best = parts.ram_choices(real["ram"])
+    out["ram"] = {"real": real["ram"], "choices": fit, "best": best, "why": "unknown"}
+    out["numbers"] = {"real": "", "choices": [new], "best": new, "why": ""}
+    out["mac"] = {"real": "", "choices": [new], "best": new, "why": ""}
+    return out
+
+
+def build(chosen, real, names, cpuid, old):
+    """the choices of the owner ({part: id}) -> CONFIG. Raises ValueError when one of them is not among what fits."""
+    p, conf = plan(real, names, cpuid), {"v": 1}
+    for part, ident in chosen.items():
+        if part not in PARTS:
+            raise ValueError("part")
+        if ident in ("", None):
+            continue
+        c = next((c for c in p[part]["choices"] if c["id"] == ident), None)
+        if c is None:
+            raise ValueError("choice")
+        if part == "cpu":
+            conf["cpu"] = {"id": ident, "for": signature(real["cpu"]), "name": c["name"], "mhz": c["mhz"], "max": c["max"], "l3": c["l3"], "l3all": c["l3all"]}
+        elif part == "gpu":
+            conf["gpu"] = {"id": ident, "for": real["cards"], "real": list(names), "gl": c["gl"], "vk": c["vk"]}
+        elif part == "board":
+            conf["board"] = {"id": ident, "for": board_name(real["board"]), "fields": c["fields"]}
+        elif part == "ram":
+            conf["ram"] = {"id": ident, "kb": c["kb"]}
+        elif part == "numbers":
+            key = (old.get("numbers") or {}).get("key", "")    # (the same key: the numbers stay the same as long as this is on)
+            conf["numbers"] = {"id": "new", "key": key if re.match(r"[0-9a-f]{32}\Z", key) else secrets.token_hex(16)}
+        else:
+            conf["mac"] = {"id": "new"}
+    return conf if len(conf) > 1 else {}
+
+
+def mark(conf):
+    """to see whether what is chosen is what is in force"""
+    return "%016x" % siphash(json.dumps(conf, sort_keys=True).encode(), b"privos-spoof-1.0") if conf else ""
+
+
+# ---- at the start of the computer ------------------------------------------------------------------------------------------------------------------------
+
+def compose(conf, real, state):
+    """-> (the lines for the kernel, the parts that count, the parts that do not fit this hardware)"""
+    lines, used, left = [], [], []
+    cpu, board, ram = conf.get("cpu"), conf.get("board"), conf.get("ram")
+    if cpu:
+        if cpu["for"] == signature(real["cpu"]) and state.get("cpuid") != "no":
+            lines += ["cpu.name=" + cpu["name"], "cpu.mhz=%d" % cpu["mhz"], "cpu.max=%d" % cpu["max"]]
+            if state.get("cpuid") == "all" and cpu["l3"] != real["cpu"]["l3"]:
+                lines += ["cpu.l3=%d" % cpu["l3"], "cpu.l3all=%d" % cpu["l3all"]]
+            used.append("cpu")
+        else:
+            left.append("cpu")
+    if board:
+        if board["for"] == board_name(real["board"]):
+            lines += ["dmi.%s=%s" % (k, board["fields"].get(k) or parts.DEFAULT) for k in look.DMI if k in real["board"]]
+            used.append("board")
+        else:
+            left.append("board")
+    if ram:
+        if int(ram["kb"]) <= int(state.get("ram.kb") or real["ram"]):
+            lines.append("ram.kb=%d" % ram["kb"])
+            used.append("ram")
+        else:
+            left.append("ram")
+    if conf.get("numbers"):
+        lines.append("key=" + conf["numbers"]["key"])
+        used.append("numbers")
+    if conf.get("mac"):
+        lines.append("mac=1")
+        used.append("mac")
+    if conf.get("gpu"):
+        (used if conf["gpu"]["for"] == real["cards"] else left).append("gpu")
+    return lines, used, left
+
+
+def close(*patterns):
+    """files that would give it away and that no program needs: for root only, until the next start"""
+    for pattern in patterns:
+        for p in glob.glob(ROOT + pattern):
+            try:
+                os.chmod(p, os.stat(p).st_mode & 0o700)
+            except OSError:
+                pass
+
+
+def gateway_cards():
+    """the network cards of a PrivOS behind a gateway VM: they are found by their addresses"""
+    text = look.read("/etc/privos/netmode.conf")
+    return re.findall(r"^(?:GW_MAC|SSH_MAC)=['\"]?((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})", text, re.M)
+
+
+NAMES = "NamePolicy=keep kernel database onboard slot path\nAlternativeNamesPolicy=database onboard slot path\n"      # (without "mac": no name that is made of the address)
+
+
+def surroundings(conf, used, real):
+    """what is not the kernel's business"""
+    rules = ""
+    if "numbers" in used:                                      # 60-persistent-storage.rules asks these disks directly, but not when there is a number already
+        rules += 'ACTION!="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*[!0-9]|sr*", IMPORT{program}="/usr/lib/privos/spoof serial $devnode"\n'
+    if "mac" in used:                                          # a name that is made of the real address (after 75-net-description.rules)
+        os.makedirs(os.path.dirname(RULES), exist_ok=True)
+        with open(RULES.replace("59-", "76-"), "w") as f:
+            f.write('SUBSYSTEM=="net", ENV{ID_NET_NAME_MAC}=""\n')
+    if rules:
+        os.makedirs(os.path.dirname(RULES), exist_ok=True)
+        with open(RULES, "w") as f:
+            f.write(rules)
+    if "mac" in used:
+        os.makedirs(LINKS, exist_ok=True)
+        keep = gateway_cards()
+        if keep:
+            with open(LINKS + "/04-privos-gateway.link", "w") as f:
+                f.write("[Match]\nMACAddress=%s\n\n[Link]\n%sMACAddressPolicy=none\n" % (" ".join(keep), NAMES))
+        with open(LINKS + "/05-privos-spoof.link", "w") as f:  # (Path: only cards that sit somewhere, no tunnels and bridges)
+            f.write("[Match]\nType=ether\nPath=*\n\n[Link]\n%sMACAddressPolicy=random\n" % NAMES)
+        with open(LINKS + "/05-privos-spoof-wifi.link", "w") as f:     # (for the time without a connection: iwd invents another address for every network)
+            f.write("[Match]\nType=wlan\n\n[Link]\nNamePolicy=keep kernel\nMACAddressPolicy=random\n")
+    if "cpu" in used:
+        close("/sys/devices/system/cpu/cpufreq/policy*/cpuinfo_*_freq", "/sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq",
+              "/sys/devices/system/cpu/cpufreq/policy*/base_frequency", "/sys/devices/system/cpu/cpufreq/policy*/scaling_available_frequencies",
+              "/sys/devices/system/cpu/cpufreq/policy*/amd_pstate_*", "/sys/devices/system/cpu/cpu[0-9]*/acpi_cppc/*")
+    if "ram" in used:
+        close("/proc/zoneinfo", "/proc/buddyinfo", "/sys/firmware/memmap/*/*", "/sys/devices/system/node/node*/vmstat")
+        if conf["ram"]["kb"] < real["ram"] * 0.9:
+            close("/proc/vmstat")
+    if used:
+        close("/sys/firmware/efi/efivars")
+    if "gpu" in used:
+        options = [("force_gl_renderer", conf["gpu"].get("gl", "")), ("force_vk_devicename", conf["gpu"].get("vk", ""))]
+        # (zink draws with Vulkan and makes the name for OpenGL out of the other one by itself)
+        options = [(k, v) for k, v in options if v and not (k == "force_gl_renderer" and v.startswith("zink"))]
+        store(DRIRC, '<?xml version="1.0" standalone="yes"?>\n<driconf>\n  <device>\n    <application name="all">\n%s    </application>\n  </device>\n</driconf>\n'
+              % "".join("      <option name=%s value=%s/>\n" % (xml.sax.saxutils.quoteattr(k), xml.sax.saxutils.quoteattr(v)) for k, v in options), 0o644)
+        store(APPS, "".join("%s=%s\n" % o for o in options), 0o644)
+    if "numbers" in used:                                      # a monitor that a driver has asked already: once more
+        for p in glob.glob(ROOT + "/sys/class/drm/card*-*/status"):
+            try:
+                if look.read(p[len(ROOT):]) == "connected":
+                    with open(p, "w") as f:
+                        f.write("detect")
+            except OSError:
+                pass
+
+
+def at_start():
+    conf = load(CONFIG)
+    if not conf:
+        remove(TRYING)
+        return 0
+    status = {"on": False, "why": "", "parts": [], "left": [], "mark": mark(conf)}
+    state = kernel()
+    if "nomodeset" in look.read("/proc/cmdline").split() or "privos.spoof=off" in look.read("/proc/cmdline").split():
+        status["why"] = "safe"                                 # "safe graphics" in the boot menu: nothing that could be the reason for trouble
+    elif os.path.exists(TRYING):
+        status["why"] = "unfinished"
+    elif not state:
+        status["why"] = "kernel"
+    else:
+        store(TRYING, "")
+        real = look.machine()
+        store_json(REAL, real)
+        try:
+            lines, used, left = compose(conf, real, state)
+            if "gpu" in used:                                  # (what the settings have asked the card when it was chosen)
+                store_json(REAL, real | {"names": conf["gpu"]["real"]})
+            if lines:
+                with open(KERNEL, "wb", buffering=0) as f:
+                    f.write(("\n".join(lines) + "\n").encode("ascii"))
+            surroundings(conf, used, real)
+            status.update(on=bool(used), parts=used, left=left)
+            state = kernel()
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print("spoof: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+            status["why"] = "refused"
+            remove(REAL)
+        if not status["on"]:
+            remove(REAL)
+            remove(TRYING)
+    status["cpuid"], status["told"] = state.get("cpuid", "no"), state.get("told") == "1"
+    store_json(STATUS, status, 0o640, "gatewayctl")
+    print("spoof: " + (", ".join(status["parts"]) if status["on"] else "nothing (%s)" % (status["why"] or "does not fit")))
+    return 0
+
+
+def settled():
+    """the services run, so programs run: these values may be used at the next start again"""
+    if load(STATUS).get("why") != "unfinished":
+        remove(TRYING)
+    return 0
+
+
+def disk(dev):
+    """IMPORT{program}: the names that ata_id or scsi_id give a disk, with another number"""
+    conf = load(CONFIG)
+    key = (conf.get("numbers") or {}).get("key", "")
+    if not re.match(r"/dev/(sd[a-z]+|sr\d+)\Z", dev) or not re.match(r"[0-9a-f]{32}\Z", key):
+        return 1
+    key = bytes.fromhex(key)
+    way = os.path.realpath(ROOT + "/sys/class/block/" + os.path.basename(dev))
+    if "/usb" in way and look.read(way[len(ROOT):] + "/removable") == "1":
+        return 0                                               # (a stick: its number comes from /sys, and there the kernel has changed it)
+    out = ""
+    for tool in (["ata_id", "--export"], ["scsi_id", "--export", "--allowlisted", "-d"]):
+        try:
+            r = subprocess.run([ROOT + "/usr/lib/udev/" + tool[0], *tool[1:], dev], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0 and b"ID_SERIAL=" in r.stdout:
+            out = r.stdout.decode("latin-1")
+            break
+    got = dict(line.split("=", 1) for line in out.split("\n") if "=" in line)
+    short = got.get("ID_SERIAL_SHORT", "")
+    for k, v in list(got.items()):
+        if k in ("ID_SERIAL_SHORT", "ID_WWN", "ID_WWN_VENDOR_EXTENSION", "ID_WWN_WITH_EXTENSION", "ID_SCSI_SERIAL", "ID_ATA_SERIAL"):
+            got[k] = spoof_serial(v, key)
+    if "ID_SERIAL" in got:
+        full = got["ID_SERIAL"]
+        got["ID_SERIAL"] = full.replace(short, got["ID_SERIAL_SHORT"]) if short and short in full else spoof_serial(full, key)
+    sys.stdout.write("".join("%s=%s\n" % kv for kv in got.items()))
+    return 0 if got else 1
+
+
+# ---- the settings ------------------------------------------------------------------------------------------------------------------------------------------
+
+class Session:
+    def __init__(self):
+        self.open = False                                      # root's password was right in this window
+
+    def real(self, status, conf):
+        """-> (the real hardware, the names of the card). While something is told, from what was found at the start."""
+        if not status.get("on"):
+            real = look.machine(look.node(), **nobody())
+            return real, card_names(real["asked"])
+        real = load(REAL)
+        if "gpu" in status.get("parts", []):
+            return real, tuple(real["names"])                  # (the card is told, so nobody can ask it now)
+        return real, card_names(look.asked(look.node(), **nobody()))
+
+    def state(self):
+        status, conf, k = load(STATUS), load(CONFIG), kernel()
+        on = bool(status.get("on"))
+        out = {"ok": True, "can": bool(k), "on": on, "why": status.get("why", ""), "left": status.get("left", []), "parts": status.get("parts", []),
+               "set": {p: conf[p]["id"] for p in PARTS if isinstance(conf.get(p), dict)}, "cpuid": k.get("cpuid", "no"), "told": status.get("told", False),
+               "restart": mark(conf) != status.get("mark", "") if on or conf else False, "open": self.open or not on, "unlocked": self.open, "vm": False}
+        if status.get("why") == "unfinished" and conf:         # (chosen anew, the same or not: then the next start tries it)
+            out["restart"] = not os.path.exists(TRYING)
+        if out["open"]:
+            real, names = self.real(status, conf)
+            p = plan(real, names, k.get("cpuid", "no"))
+            out["vm"] = bool(real["cpu"].get("vm"))
+            for v in p.values():
+                v["why"] = "" if v["choices"] else v["why"]
+                v["choices"] = [{"id": c["id"], "name": c["name"]} for c in v["choices"]]
+                v["best"] = v["best"]["id"] if v["best"] else ""
+            out["real"] = p
+        return out
+
+    def answer(self, req):
+        what = req.get("do")
+        if what == "state":
+            return self.state()
+        if what not in ("unlock", "set", "off"):
+            return {"ok": False, "error": "what"}
+        if not self.open or what != "unlock":
+            if "password" in req or not self.open:
+                sys.path.insert(0, "/usr/lib/privos")
+                import rootpw
+                try:
+                    rootpw.check(req.get("password"))
+                except rootpw.Wrong as e:
+                    return {"ok": False, "error": str(e)}
+                self.open = True
+        if what == "off":
+            remove(CONFIG)
+            remove(TRYING)
+        elif what == "set":
+            chosen = req.get("parts")
+            if not isinstance(chosen, dict) or not all(isinstance(k, str) and (v is None or isinstance(v, str)) for k, v in chosen.items()):
+                return {"ok": False, "error": "what"}
+            k = kernel()
+            if not k:
+                return {"ok": False, "error": "kernel"}
+            old, status = load(CONFIG), load(STATUS)
+            try:
+                conf = build(chosen, *self.real(status, old), k.get("cpuid", "no"), old)
+            except (ValueError, KeyError, TypeError):
+                return {"ok": False, "error": "choice"}
+            remove(TRYING)
+            if conf:
+                store_json(CONFIG, conf)
+            else:
+                remove(CONFIG)
+        return self.state()
+
+
+def session():
+    signal.alarm(3600)
+    me = Session()
+    inp, out = os.fdopen(0, "rb", buffering=0), os.fdopen(1, "wb", buffering=0)
+    buf = b""
+    while True:
+        while b"\n" not in buf:
+            chunk = inp.read(65536)
+            if not chunk or len(buf) > 65536:
+                return 0
+            buf += chunk
+        line, _, buf = buf.partition(b"\n")
+        try:
+            req = json.loads(line)
+            ans = me.answer(req) if isinstance(req, dict) else {"ok": False, "error": "what"}
+        except ValueError:
+            ans = {"ok": False, "error": "what"}
+        out.write((json.dumps(ans) + "\n").encode())
+
+
+def main(argv):
+    if argv == ["load"]:
+        return at_start()
+    if argv == ["settled"]:
+        return settled()
+    if argv == ["session"]:
+        return session()
+    if len(argv) == 2 and argv[0] == "serial":
+        return disk(argv[1])
+    if argv == ["off"] and os.geteuid() == 0:
+        remove(CONFIG)
+        remove(TRYING)
+        print("From the next start on programs see the real hardware.")
+        return 0
+    print(__doc__.split("\n\nWhat the owner")[0], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,14 @@
+#!/bin/sh
+# privos-fetch - the PrivOS system summary: fastfetch with the PrivOS logo as ASCII art.
+# With the small logo, or none in a tiny window; `privos-fetch --big` shows the big logo. Extra arguments go to fastfetch.
+# It is also shown after login and in every new terminal window (switch that off: touch ~/.config/privos/no-fetch).
+d=/usr/share/privos/fastfetch
+command -v fastfetch >/dev/null 2>&1 || { echo "privos-fetch: fastfetch is not installed" >&2; exit 1; }
+big=
+[ "${1:-}" = --big ] && { big=1; shift; }
+cols=$(tput cols 2>/dev/null) || cols=80
+lines=$(tput lines 2>/dev/null) || lines=24
+if [ -n "$big" ]; then logo=$d/logo.txt
+elif [ "${cols:-80}" -ge 66 ] && [ "${lines:-24}" -ge 18 ]; then logo=$d/logo-small.txt
+else logo=none; fi
+exec fastfetch --logo "$logo" "$@"

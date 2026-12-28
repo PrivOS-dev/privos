@@ -1,0 +1,1236 @@
+PrivOS "Hardware Spoof": a root program can say once in a start what programs are told about the processor, the mainboard, the memory and
+the serial numbers of devices (/proc/privos_spoof, arch/x86/kernel/privos_spoof.c). For linux-7.1.8. Made by the PrivOS project, GPL-2.0-only.
+
+--- a/arch/x86/Kconfig
++++ b/arch/x86/Kconfig
+@@ -1753,6 +1753,14 @@
+ 
+ 	  If unsure, say Y.
+ 
++config PRIVOS_SPOOF
++	bool "PrivOS: tell programs other hardware"
++	depends on X86_64 && DMI && PROC_FS
++	default y
++	help
++	  A root program can say once in a start, through /proc/privos_spoof, what programs are told about the processor, the mainboard, the
++	  memory and the serial numbers of devices. The kernel itself goes on working with what is there. Without that nothing changes.
++
+ config X86_UMIP
+ 	def_bool y
+ 	prompt "User Mode Instruction Prevention" if EXPERT
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -157,6 +157,7 @@
+ obj-$(CONFIG_PERF_EVENTS)		+= perf_regs.o
+ obj-$(CONFIG_SCHED_MC_PRIO)		+= itmt.o
+ obj-$(CONFIG_X86_UMIP)			+= umip.o
++obj-$(CONFIG_PRIVOS_SPOOF)		+= privos_spoof.o
+ 
+ obj-$(CONFIG_UNWINDER_ORC)		+= unwind_orc.o
+ obj-$(CONFIG_UNWINDER_FRAME_POINTER)	+= unwind_frame.o
+--- a/arch/x86/kernel/cpu/proc.c
++++ b/arch/x86/kernel/cpu/proc.c
+@@ -6,6 +6,7 @@
+ #include <linux/cpufreq.h>
+ #include <asm/prctl.h>
+ #include <linux/proc_fs.h>
++#include <linux/privos_spoof.h>
+ 
+ #include "cpu.h"
+ 
+@@ -76,7 +77,7 @@
+ 		   c->x86_vendor_id[0] ? c->x86_vendor_id : "unknown",
+ 		   c->x86,
+ 		   c->x86_model,
+-		   c->x86_model_id[0] ? c->x86_model_id : "unknown");
++		   privos_spoof_cpu_name(c->x86_model_id[0] ? c->x86_model_id : "unknown"));
+ 
+ 	if (c->x86_stepping || c->cpuid_level >= 0)
+ 		seq_printf(m, "stepping\t: %d\n", c->x86_stepping);
+@@ -96,7 +97,8 @@
+ 
+ 	/* Cache size */
+ 	if (c->x86_cache_size)
+-		seq_printf(m, "cache size\t: %u KB\n", c->x86_cache_size);
++		seq_printf(m, "cache size\t: %u KB\n",
++			   privos_spoof_l3() && c->x86_vendor == X86_VENDOR_INTEL ? privos_spoof_l3() : c->x86_cache_size);
+ 
+ 	show_cpuinfo_core(m, c, cpu);
+ 	show_cpuinfo_misc(m, c);
+@@ -126,8 +128,8 @@
+ 	}
+ 
+ 	seq_printf(m, "\nbogomips\t: %lu.%02lu\n",
+-		   c->loops_per_jiffy/(500000/HZ),
+-		   (c->loops_per_jiffy/(5000/HZ)) % 100);
++		   privos_spoof_lpj(c->loops_per_jiffy)/(500000/HZ),
++		   (privos_spoof_lpj(c->loops_per_jiffy)/(5000/HZ)) % 100);
+ 
+ #ifdef CONFIG_X86_64
+ 	if (c->x86_tlbsize > 0)
+--- a/arch/x86/kernel/privos_spoof.c
++++ b/arch/x86/kernel/privos_spoof.c
+@@ -0,0 +1,547 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * PrivOS "Hardware Spoof": programs are told other hardware than the one that is there.
++ *
++ * Early in a start, before the device manager reads anything, a root program (/usr/lib/privos/spoof) writes the whole set of values into
++ * /proc/privos_spoof, one "name=value" in a line:
++ *
++ *	cpu.name=AMD Ryzen 7 5700X 8-Core Processor	what the processor is called
++ *	cpu.mhz=3400  cpu.max=4600			its basic and its highest speed (MHz)
++ *	cpu.l3=32768  cpu.l3all=32768			one of its L3 caches, and all of them together (KiB)
++ *	ram.kb=16252928					the memory, never more than there is
++ *	dmi.board_name=...				a field of /sys/class/dmi/id that everybody may read
++ *	key=32 hex digits				serial numbers are made from the real ones with this key
++ *	mac=1						the built-in address of a network card is not told
++ *
++ * The file takes one set in a start and nothing after that: programs have remembered the first answer. Without a set nothing here does anything,
++ * except for privos_sysfs_mode(): files with nothing but serial numbers in them are for root alone, always.
++ *
++ * The kernel itself goes on working with what is really there (quirks for a board, the size of the memory, the modes of a monitor). Only what it
++ * tells is changed, in the places that ask the functions of this file.
++ *
++ * For the name of the processor a program needs no kernel: the CPUID instruction tells it.
++ * - On an AMD processor the name comes from registers that the firmware fills in at every start (C001_0030 to 35). They are filled in again.
++ * - Intel (since 2012) and newer AMD processors can let CPUID fail outside the kernel. Then it is answered here.
++ * - With anything else CPUID goes on telling the truth. /proc/privos_spoof says which it is.
++ */
++#include <linux/capability.h>
++#include <linux/cpu.h>
++#include <linux/cpuhotplug.h>
++#include <linux/dmi.h>
++#include <linux/export.h>
++#include <linux/hex.h>
++#include <linux/kobject.h>
++#include <linux/math64.h>
++#include <linux/mm.h>
++#include <linux/mutex.h>
++#include <linux/privos_spoof.h>
++#include <linux/proc_fs.h>
++#include <linux/sched.h>
++#include <linux/seq_file.h>
++#include <linux/siphash.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/syscore_ops.h>
++#include <linux/thread_info.h>
++#include <linux/uaccess.h>
++#include <asm/cpuid/api.h>
++#include <asm/insn.h>
++#include <asm/insn-eval.h>
++#include <asm/msr.h>
++#include <asm/processor.h>
++#include <asm/ptrace.h>
++
++#define MSR_AMD_NAME	0xc0010030		/* six of them, 8 letters each */
++#define NAME_SIZE	48
++#define TEXT_SIZE	80
++#define SET_SIZE	8192
++
++struct spoof {
++	char name[NAME_SIZE];
++	unsigned int mhz, max, l3, l3all;
++	unsigned long ram;			/* pages */
++	siphash_key_t key;
++	bool serials, mac;
++	bool dmi_set[DMI_STRING_MAX];
++	char dmi[DMI_STRING_MAX][TEXT_SIZE];
++};
++
++static struct spoof spoof __read_mostly;
++static DEFINE_MUTEX(spoof_lock);
++static bool name_told;				/* CPUID tells the new name (asked, not assumed) */
++
++DEFINE_STATIC_KEY_FALSE(privos_spoof_on);
++DEFINE_STATIC_KEY_FALSE(privos_spoof_trap);
++
++/* ---- the processor ------------------------------------------------------------------------------------------------------------------------ */
++
++static void spoof_registers(u32 leaf, u32 *a, u32 *b, u32 *c, u32 *d)
++{
++	u32 part[4], bytes;
++
++	switch (leaf) {
++	case 0x80000002 ... 0x80000004:
++		if (!spoof.name[0])
++			break;
++		memcpy(part, spoof.name + (leaf - 0x80000002) * sizeof(part), sizeof(part));
++		*a = part[0];
++		*b = part[1];
++		*c = part[2];
++		*d = part[3];
++		break;
++	case 0x4:				/* one cache after the other: Intel ... */
++	case 0x8000001d:			/* ... and AMD. (line size, partitions and ways stay, the number of sets makes the size) */
++		if (!spoof.l3 || !(*a & 0x1f) || ((*a >> 5) & 7) != 3)
++			break;
++		bytes = ((*b & 0xfff) + 1) * (((*b >> 12) & 0x3ff) + 1) * (((*b >> 22) & 0x3ff) + 1);
++		*c = div_u64((u64)spoof.l3 * 1024, bytes) - 1;
++		break;
++	case 0x80000006:
++		if (spoof.l3all && boot_cpu_data.x86_vendor == X86_VENDOR_AMD)
++			*d = (*d & 0x3ffff) | (spoof.l3all / 512) << 18;
++		break;
++	case 0x16:				/* Intel: the speeds in MHz */
++		if (spoof.mhz && *a)
++			*a = spoof.mhz;
++		if (spoof.max && *b)
++			*b = spoof.max;
++		break;
++	}
++}
++
++/* a general protection fault of a program: true when it was CPUID, and it has its answer */
++bool privos_spoof_cpuid(struct pt_regs *regs)
++{
++	unsigned char text[MAX_INSN_SIZE];
++	struct insn insn;
++	u32 leaf, a, b, c, d;
++	int n;
++
++	if (!privos_trapping() || test_thread_flag(TIF_NOCPUID))	/* (the program itself does not want CPUID: prctl) */
++		return false;
++	n = insn_fetch_from_user(regs, text);
++	if (n <= 0 || !insn_decode_from_regs(&insn, regs, text, n))
++		return false;
++	if (insn.opcode.nbytes != 2 || insn.opcode.bytes[0] != 0x0f || insn.opcode.bytes[1] != 0xa2)
++		return false;
++	leaf = regs->ax;
++	a = leaf;
++	c = regs->cx;
++	native_cpuid(&a, &b, &c, &d);
++	spoof_registers(leaf, &a, &b, &c, &d);
++	regs->ax = a;
++	regs->bx = b;
++	regs->cx = c;
++	regs->dx = d;
++	regs->ip += insn.length;
++	return true;
++}
++
++/* KVM: between "in" and "out" this processor runs the virtual machine, and a fault there would arrive in the machine */
++void privos_spoof_kvm(bool guest)
++{
++	if (privos_trapping())
++		privos_cpuid_sync(guest);
++}
++EXPORT_SYMBOL_GPL(privos_spoof_kvm);
++
++static bool name_registers(void)
++{
++	return spoof.name[0] && boot_cpu_data.x86_vendor == X86_VENDOR_AMD && !boot_cpu_has(X86_FEATURE_HYPERVISOR);
++}
++
++/* on every processor, and again whenever it comes back (after sleep the firmware has filled in its own name) */
++static void spoof_this_cpu(void *unused)
++{
++	u64 part;
++	int i;
++
++	if (name_registers()) {
++		for (i = 0; i < NAME_SIZE / 8; i++) {
++			memcpy(&part, spoof.name + i * 8, 8);
++			wrmsrq_safe(MSR_AMD_NAME + i, part);
++		}
++	}
++	if (privos_trapping())
++		privos_cpuid_sync(false);
++}
++
++static int spoof_cpu_online(unsigned int cpu)
++{
++	spoof_this_cpu(NULL);
++	return 0;
++}
++
++static void spoof_resume(void *data)
++{
++	spoof_this_cpu(NULL);
++}
++
++static const struct syscore_ops spoof_syscore_ops = {
++	.resume = spoof_resume,
++};
++
++static struct syscore spoof_syscore = {
++	.ops = &spoof_syscore_ops,
++};
++
++static bool cpuid_tells_name(void)
++{
++	u32 part[12];
++	int i;
++
++	if (privos_trapping())
++		return true;
++	for (i = 0; i < 3; i++)
++		cpuid(0x80000002 + i, &part[i * 4], &part[i * 4 + 1], &part[i * 4 + 2], &part[i * 4 + 3]);
++	return !memcmp(part, spoof.name, NAME_SIZE);
++}
++
++const char *privos_spoof_cpu_name(const char *real)
++{
++	return privos_spoofing() && spoof.name[0] ? spoof.name : real;
++}
++
++unsigned int privos_spoof_l3(void)
++{
++	return privos_spoofing() ? spoof.l3 : 0;
++}
++EXPORT_SYMBOL_GPL(privos_spoof_l3);
++
++/* (for the "bogomips": twice the basic speed, and a little less, as it is measured) */
++unsigned long privos_spoof_lpj(unsigned long real)
++{
++	return privos_spoofing() && spoof.mhz ? spoof.mhz * 998000UL / HZ : real;
++}
++
++/* ---- mainboard and memory ------------------------------------------------------------------------------------------------------------------ */
++
++static const struct {
++	const char *name;
++	int field;
++} dmi_names[] = {
++	{ "bios_vendor", DMI_BIOS_VENDOR }, { "bios_version", DMI_BIOS_VERSION }, { "bios_date", DMI_BIOS_DATE },
++	{ "bios_release", DMI_BIOS_RELEASE }, { "ec_firmware_release", DMI_EC_FIRMWARE_RELEASE },
++	{ "sys_vendor", DMI_SYS_VENDOR }, { "product_name", DMI_PRODUCT_NAME }, { "product_version", DMI_PRODUCT_VERSION },
++	{ "product_sku", DMI_PRODUCT_SKU }, { "product_family", DMI_PRODUCT_FAMILY },
++	{ "board_vendor", DMI_BOARD_VENDOR }, { "board_name", DMI_BOARD_NAME }, { "board_version", DMI_BOARD_VERSION },
++	{ "board_asset_tag", DMI_BOARD_ASSET_TAG }, { "chassis_vendor", DMI_CHASSIS_VENDOR }, { "chassis_type", DMI_CHASSIS_TYPE },
++	{ "chassis_version", DMI_CHASSIS_VERSION }, { "chassis_asset_tag", DMI_CHASSIS_ASSET_TAG },
++};
++
++const char *privos_spoof_dmi(int field, const char *real)
++{
++	return privos_spoofing() && real && spoof.dmi_set[field] ? spoof.dmi[field] : real;
++}
++
++/* an amount of memory: as much less as the whole is less. (So what is free fits what there is.) */
++unsigned long privos_spoof_pages(unsigned long pages)
++{
++	unsigned long real = totalram_pages();
++
++	if (!privos_spoofing() || !spoof.ram || spoof.ram >= real)
++		return pages;
++	return mul_u64_u64_div_u64(pages, spoof.ram, real);
++}
++
++/* ---- serial numbers ----------------------------------------------------------------------------------------------------------------------- */
++
++static bool is_digit(char c) { return c >= '0' && c <= '9'; }
++static bool is_upper(char c) { return c >= 'A' && c <= 'Z'; }
++static bool is_lower(char c) { return c >= 'a' && c <= 'z'; }
++
++/* another one that looks the same: digits for digits, letters for letters. Always the same one for the same device, and nobody without the key finds
++ * the way back. (The program for the device rules does the same: spoof_text() in /usr/lib/privos/spoof) */
++static void spoof_text(char *s, size_t n)
++{
++	bool hex = true, says = false;
++	u64 h, block = 0;
++	size_t i;
++	u8 b;
++
++	for (i = 0; i < n; i++) {
++		if (is_digit(s[i]) ? s[i] != '0' : is_upper(s[i]) || is_lower(s[i]))
++			says = true;
++		if ((is_upper(s[i]) && s[i] > 'F') || (is_lower(s[i]) && s[i] > 'f'))
++			hex = false;
++	}
++	if (!says)				/* empty, or all zeros: that belongs to no device */
++		return;
++	h = siphash(s, n, &spoof.key);
++	for (i = 0; i < n; i++) {
++		if (!(i & 7))
++			block = siphash_2u64(h, i >> 3, &spoof.key);
++		b = block >> ((i & 7) * 8);
++		if (is_digit(s[i]))
++			s[i] = '0' + b % 10;
++		else if (is_upper(s[i]))
++			s[i] = 'A' + b % (hex ? 6 : 26);
++		else if (is_lower(s[i]))
++			s[i] = 'a' + b % (hex ? 6 : 26);
++	}
++}
++
++void privos_spoof_serial(char *s, size_t size)
++{
++	static const char * const kinds[] = { "naa.", "eui.", "uuid.", "nvme.", "0x", "0X" };
++	size_t n = strnlen(s, size), i;
++
++	if (!privos_spoofing() || !spoof.serials)
++		return;
++	while (n && (s[n - 1] == '\n' || s[n - 1] == ' '))
++		n--;
++	while (n && *s == ' ')
++		s++, n--;
++	/* a USB controller of the board: the "serial number" is its place in the machine (0000:0b:00.3) */
++	if (n == 12 && s[4] == ':' && s[7] == ':' && s[10] == '.')
++		return;
++	/* what kind of number it is stays */
++	for (i = 0; i < ARRAY_SIZE(kinds); i++) {
++		if (n > strlen(kinds[i]) && str_has_prefix(s, kinds[i])) {
++			n -= strlen(kinds[i]);
++			s += strlen(kinds[i]);
++			break;
++		}
++	}
++	if (n > 4 && str_has_prefix(s, "t10.")) {	/* maker, model, number: the last word */
++		for (i = n; i > 4 && s[i - 1] != ' '; i--)
++			;
++		s += i;
++		n -= i;
++	}
++	spoof_text(s, n);
++}
++EXPORT_SYMBOL_GPL(privos_spoof_serial);
++
++const char *privos_spoof_uniq(const char *real, char tmp[PRIVOS_UNIQ_MAX])
++{
++	if (!real || !privos_spoofing())
++		return real;
++	strscpy(tmp, real, PRIVOS_UNIQ_MAX);
++	privos_spoof_serial(tmp, PRIVOS_UNIQ_MAX);
++	return tmp;
++}
++EXPORT_SYMBOL_GPL(privos_spoof_uniq);
++
++/* a text file of /sys that holds a serial number (whatever driver it belongs to) */
++void privos_spoof_sysfs(struct kobject *kobj, const char *name, char *buf, size_t count)
++{
++	static const char * const serials[] = { "serial", "serial_number", "wwid", "uniq", "unique_id", "product_serial", "product_uuid", "board_serial",
++						"chassis_serial" };
++	static const char * const nvme[] = { "nguid", "uuid", "eui" };	/* (dm/uuid belongs to the encryption, not to a device) */
++
++	if (match_string(serials, ARRAY_SIZE(serials), name) >= 0 ||
++	    (str_has_prefix(kobject_name(kobj), "nvme") && match_string(nvme, ARRAY_SIZE(nvme), name) >= 0))
++		privos_spoof_serial(buf, count);
++}
++
++/* files with nothing but numbers that belong to one device only: no program needs them, they are for root. (Always, with or without a set of values.) */
++umode_t privos_sysfs_mode(const char *name, umode_t mode)
++{
++	static const char * const closed[] = { "vpd_pg0", "vpd_pg80", "vpd_pg83", "vpd_pg89", "cid", "subsysnqn", "eeprom", "macaddress", "addresses" };
++
++	return match_string(closed, ARRAY_SIZE(closed), name) >= 0 ? mode & ~0077 : mode;
++}
++
++static void sum(u8 *block, size_t size)		/* the last byte makes the sum of all of them 0 */
++{
++	u8 s = 0;
++	size_t i;
++
++	for (i = 0; i < size - 1; i++)
++		s += block[i];
++	block[size - 1] = -s;
++}
++
++static void spoof_number(u8 *at)		/* 4 bytes */
++{
++	u32 v;
++
++	memcpy(&v, at, 4);
++	if (!v || v == 0xffffffff || v == 0x01010101)	/* (what makers write who write nothing) */
++		return;
++	v = siphash_1u32(v, &spoof.key) | 1;
++	memcpy(at, &v, 4);
++}
++
++static void spoof_descriptor(u8 *d)		/* 18 bytes: a mode, or a text */
++{
++	u8 n;
++
++	if (d[0] || d[1] || d[2] || d[3] != 0xff)
++		return;
++	for (n = 0; n < 13 && d[5 + n] != '\n'; n++)
++		;
++	privos_spoof_serial(d + 5, n);
++}
++
++/* what a monitor says about itself: the serial numbers in it (base block, CTA and DisplayID extensions) */
++void privos_spoof_edid(u8 *edid, size_t size)
++{
++	size_t at, i, end;
++	u8 *x;
++
++	if (!privos_spoofing() || !spoof.serials || size < 128)
++		return;
++	spoof_number(edid + 12);
++	for (i = 54; i < 126; i += 18)
++		spoof_descriptor(edid + i);
++	sum(edid, 128);
++	for (at = 128; at + 128 <= size; at += 128) {
++		x = edid + at;
++		if (x[0] == 0x02 && x[2] >= 4) {			/* CTA-861: modes and texts begin at x[2] */
++			for (i = x[2]; i + 18 <= 127; i += 18)
++				spoof_descriptor(x + i);
++			sum(x, 128);
++		} else if (x[0] == 0x70 && x[2] <= 121) {		/* DisplayID: blocks with kind, revision, length */
++			end = 5 + x[2];
++			for (i = 5; i + 3 <= end && i + 3 + x[i + 2] <= end; i += 3 + x[i + 2])
++				if ((x[i] == 0x00 || x[i] == 0x20) && x[i + 2] >= 9)
++					spoof_number(x + i + 3 + 5);
++			sum(x + 1, end);
++			sum(x, 128);
++		}
++	}
++}
++
++bool privos_spoof_mac(void)
++{
++	return privos_spoofing() && spoof.mac;
++}
++
++/* ---- /proc/privos_spoof -------------------------------------------------------------------------------------------------------------------- */
++
++static int spoof_line(struct spoof *new, char *name)
++{
++	char *value = strchr(name, '='), *p;
++	unsigned int v = 0;
++	size_t n;
++	int i;
++
++	if (!value || value == name)
++		return -EINVAL;
++	*value++ = '\0';
++	n = strlen(value);
++	if (!n)
++		return -EINVAL;
++	for (p = value; *p; p++)
++		if (*p < ' ' || *p > '~')
++			return -EINVAL;
++	if (!strcmp(name, "cpu.name"))
++		return strscpy(new->name, value) < 0 ? -EINVAL : 0;
++	if (!strcmp(name, "key")) {
++		if (n != 2 * sizeof(new->key) || hex2bin((u8 *)&new->key, value, sizeof(new->key)))
++			return -EINVAL;
++		new->serials = true;
++		return 0;
++	}
++	if (str_has_prefix(name, "dmi.")) {
++		for (i = 0; i < ARRAY_SIZE(dmi_names); i++) {
++			if (strcmp(name + 4, dmi_names[i].name))
++				continue;
++			new->dmi_set[dmi_names[i].field] = true;
++			return strscpy(new->dmi[dmi_names[i].field], value) < 0 ? -EINVAL : 0;
++		}
++		return -EINVAL;
++	}
++	if (kstrtouint(value, 10, &v) || !v)
++		return -EINVAL;
++	if (!strcmp(name, "ram.kb")) {
++		new->ram = v >> (PAGE_SHIFT - 10);
++		return new->ram > totalram_pages() || v < 256 * 1024 ? -EINVAL : 0;
++	}
++	if (!strcmp(name, "mac")) {
++		new->mac = v == 1;
++		return v == 1 ? 0 : -EINVAL;
++	}
++	if (!strcmp(name, "cpu.mhz") && v <= 20000)
++		new->mhz = v;
++	else if (!strcmp(name, "cpu.max") && v <= 20000)
++		new->max = v;
++	else if (!strcmp(name, "cpu.l3") && v >= 512 && v <= 1024 * 1024)
++		new->l3 = v;
++	else if (!strcmp(name, "cpu.l3all") && v >= 512 && v <= 4096 * 1024)
++		new->l3all = v;
++	else
++		return -EINVAL;
++	return 0;
++}
++
++static ssize_t spoof_write(struct file *file, const char __user *from, size_t size, loff_t *pos)
++{
++	struct spoof *new;
++	char *text, *rest, *line;
++	int err = 0;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (*pos || !size || size >= SET_SIZE)
++		return -EINVAL;
++	text = memdup_user_nul(from, size);
++	if (IS_ERR(text))
++		return PTR_ERR(text);
++	new = kzalloc(sizeof(*new), GFP_KERNEL);
++	if (!new) {
++		kfree(text);
++		return -ENOMEM;
++	}
++	for (rest = text; !err && (line = strsep(&rest, "\n")); )
++		if (*line)
++			err = spoof_line(new, line);
++	mutex_lock(&spoof_lock);
++	if (!err && static_key_enabled(&privos_spoof_on))
++		err = -EPERM;
++	if (!err) {
++		spoof = *new;
++		smp_wmb();
++		static_branch_enable(&privos_spoof_on);
++		if ((spoof.name[0] || spoof.l3) && boot_cpu_has(X86_FEATURE_CPUID_FAULT))
++			static_branch_enable(&privos_spoof_trap);
++		if (spoof.name[0] || spoof.l3) {
++			/* (it runs at once on every processor that is there, and on each one that comes) */
++			err = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "x86/privos_spoof:online", spoof_cpu_online, NULL);
++			if (err >= 0)
++				err = 0;
++			register_syscore(&spoof_syscore);
++			name_told = spoof.name[0] && cpuid_tells_name();
++		}
++	}
++	mutex_unlock(&spoof_lock);
++	kfree_sensitive(new);
++	kfree_sensitive(text);
++	return err ? err : size;
++}
++
++static int spoof_show(struct seq_file *m, void *v)
++{
++	bool on = static_key_enabled(&privos_spoof_on);
++
++	seq_printf(m, "on=%d\n", on);
++	/* can CPUID be answered here (for everything), or at least the name be written into the processor? */
++	seq_printf(m, "cpuid=%s\n", boot_cpu_has(X86_FEATURE_CPUID_FAULT) ? "all" : boot_cpu_data.x86_vendor == X86_VENDOR_AMD &&
++		   !boot_cpu_has(X86_FEATURE_HYPERVISOR) ? "name" : "no");
++	if (on)
++		seq_printf(m, "told=%d\n", name_told);
++	seq_printf(m, "ram.kb=%lu\n", totalram_pages() << (PAGE_SHIFT - 10));
++	return 0;
++}
++
++static int spoof_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, spoof_show, NULL);
++}
++
++static const struct proc_ops spoof_ops = {
++	.proc_open = spoof_open,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_write = spoof_write,
++	.proc_release = single_release,
++};
++
++static int __init spoof_init(void)
++{
++	proc_create("privos_spoof", 0600, NULL, &spoof_ops);
++	return 0;
++}
++fs_initcall(spoof_init);
+--- a/arch/x86/kernel/process.c
++++ b/arch/x86/kernel/process.c
+@@ -55,6 +55,8 @@
+ #include <asm/msr.h>
+ #include <asm/shstk.h>
+ 
++#include <linux/privos_spoof.h>
++
+ #include "process.h"
+ 
+ /*
+@@ -342,9 +344,11 @@
+ 
+ DEFINE_PER_CPU(u64, msr_misc_features_shadow);
+ 
+-static void set_cpuid_faulting(bool on)
++static void __set_cpuid_faulting(bool on)
+ {
++	unsigned long flags;
+ 
++	local_irq_save(flags);
+ 	if (boot_cpu_data.x86_vendor == X86_VENDOR_INTEL) {
+ 		u64 msrval;
+ 
+@@ -359,8 +363,25 @@
+ 		else
+ 			msr_clear_bit(MSR_K7_HWCR, MSR_K7_HWCR_CPUID_USER_DIS_BIT);
+ 	}
++	local_irq_restore(flags);
++}
++
++/* PrivOS "Hardware Spoof": it fails for every program then, and privos_spoof_cpuid() answers */
++static void set_cpuid_faulting(bool on)
++{
++	__set_cpuid_faulting(on || privos_trapping());
+ }
+ 
++#ifdef CONFIG_PRIVOS_SPOOF
++void privos_cpuid_sync(bool guest)
++{
++	if (guest)
++		__set_cpuid_faulting(false);
++	else
++		set_cpuid_faulting(test_thread_flag(TIF_NOCPUID));
++}
++#endif
++
+ static void disable_cpuid(void)
+ {
+ 	preempt_disable();
+--- a/arch/x86/kernel/traps.c
++++ b/arch/x86/kernel/traps.c
+@@ -43,6 +43,7 @@
+ #include <linux/hardirq.h>
+ #include <linux/atomic.h>
+ #include <linux/iommu.h>
++#include <linux/privos_spoof.h>
+ #include <linux/ubsan.h>
+ 
+ #include <asm/stacktrace.h>
+@@ -930,6 +931,9 @@
+ 	}
+ 
+ 	if (user_mode(regs)) {
++		if (privos_spoof_cpuid(regs))
++			goto exit;
++
+ 		if (fixup_iopl_exception(regs))
+ 			goto exit;
+ 
+--- a/arch/x86/kvm/x86.c
++++ b/arch/x86/kvm/x86.c
+@@ -71,6 +71,7 @@
+ #include <asm/mce.h>
+ #include <asm/pkru.h>
+ #include <linux/kernel_stat.h>
++#include <linux/privos_spoof.h>
+ #include <asm/fpu/api.h>
+ #include <asm/fpu/xcr.h>
+ #include <asm/fpu/xstate.h>
+@@ -5239,6 +5240,7 @@
+ 	}
+ 
+ 	kvm_make_request(KVM_REQ_STEAL_UPDATE, vcpu);
++	privos_spoof_kvm(true);
+ }
+ 
+ static void kvm_steal_time_set_preempted(struct kvm_vcpu *vcpu)
+@@ -5292,6 +5294,8 @@
+ {
+ 	int idx;
+ 
++	privos_spoof_kvm(false);
++
+ 	if (vcpu->preempted) {
+ 		/*
+ 		 * Assume protected guests are in-kernel.  Inefficient yielding
+--- a/arch/x86/mm/pat/set_memory.c
++++ b/arch/x86/mm/pat/set_memory.c
+@@ -22,6 +22,7 @@
+ #include <linux/cc_platform.h>
+ #include <linux/set_memory.h>
+ #include <linux/memregion.h>
++#include <linux/privos_spoof.h>
+ 
+ #include <asm/e820/api.h>
+ #include <asm/processor.h>
+@@ -121,17 +122,17 @@
+ void arch_report_meminfo(struct seq_file *m)
+ {
+ 	seq_printf(m, "DirectMap4k:    %8lu kB\n",
+-			direct_pages_count[PG_LEVEL_4K] << 2);
++			privos_spoof_pages(direct_pages_count[PG_LEVEL_4K]) << 2);
+ #if defined(CONFIG_X86_64) || defined(CONFIG_X86_PAE)
+ 	seq_printf(m, "DirectMap2M:    %8lu kB\n",
+-			direct_pages_count[PG_LEVEL_2M] << 11);
++			privos_spoof_pages(direct_pages_count[PG_LEVEL_2M]) << 11);
+ #else
+ 	seq_printf(m, "DirectMap4M:    %8lu kB\n",
+ 			direct_pages_count[PG_LEVEL_2M] << 12);
+ #endif
+ 	if (direct_gbpages)
+ 		seq_printf(m, "DirectMap1G:    %8lu kB\n",
+-			direct_pages_count[PG_LEVEL_1G] << 20);
++			privos_spoof_pages(direct_pages_count[PG_LEVEL_1G]) << 20);
+ }
+ #else
+ static inline void split_page_count(int level) { }
+--- a/drivers/acpi/bgrt.c
++++ b/drivers/acpi/bgrt.c
+@@ -29,7 +29,7 @@
+ BGRT_SHOW(xoffset, image_offset_x);
+ BGRT_SHOW(yoffset, image_offset_y);
+ 
+-static __ro_after_init BIN_ATTR_SIMPLE_RO(image);
++static __ro_after_init BIN_ATTR_SIMPLE_ADMIN_RO(image);	/* (PrivOS: the maker's sign) */
+ 
+ static struct attribute *bgrt_attributes[] = {
+ 	&bgrt_attr_version.attr,
+--- a/drivers/ata/libata-transport.c
++++ b/drivers/ata/libata-transport.c
+@@ -431,7 +431,8 @@
+ 	return written;
+ }
+ 
+-static DEVICE_ATTR(id, S_IRUGO, show_ata_dev_id, NULL);
++/* (PrivOS: for root alone, the serial number of the disk is in it) */
++static DEVICE_ATTR(id, S_IRUSR, show_ata_dev_id, NULL);
+ 
+ static ssize_t
+ show_ata_dev_gscr(struct device *dev,
+--- a/drivers/base/cacheinfo.c
++++ b/drivers/base/cacheinfo.c
+@@ -20,6 +20,7 @@
+ #include <linux/slab.h>
+ #include <linux/smp.h>
+ #include <linux/sysfs.h>
++#include <linux/privos_spoof.h>
+ 
+ /* pointer to per cpu cacheinfo */
+ static DEFINE_PER_CPU(struct cpu_cacheinfo, ci_cpu_cacheinfo);
+@@ -656,7 +657,6 @@
+ show_one(id, id);
+ show_one(level, level);
+ show_one(coherency_line_size, coherency_line_size);
+-show_one(number_of_sets, number_of_sets);
+ show_one(physical_line_partition, physical_line_partition);
+ show_one(ways_of_associativity, ways_of_associativity);
+ 
+@@ -665,7 +665,18 @@
+ {
+ 	struct cacheinfo *this_leaf = dev_get_drvdata(dev);
+ 
+-	return sysfs_emit(buf, "%uK\n", this_leaf->size >> 10);
++	return sysfs_emit(buf, "%uK\n", this_leaf->level == 3 && privos_spoof_l3() ? privos_spoof_l3() : this_leaf->size >> 10);
++}
++
++static ssize_t number_of_sets_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct cacheinfo *this_leaf = dev_get_drvdata(dev);
++	unsigned int sets = this_leaf->number_of_sets;
++
++	if (this_leaf->level == 3 && privos_spoof_l3() && this_leaf->size >> 10)
++		sets = div_u64((u64)sets * privos_spoof_l3(), this_leaf->size >> 10);
++	return sysfs_emit(buf, "%u\n", sets);
+ }
+ 
+ static ssize_t shared_cpu_map_show(struct device *dev,
+--- a/drivers/base/node.c
++++ b/drivers/base/node.c
+@@ -22,6 +22,7 @@
+ #include <linux/swap.h>
+ #include <linux/slab.h>
+ #include <linux/memblock.h>
++#include <linux/privos_spoof.h>
+ 
+ static const struct bus_type node_subsys = {
+ 	.name = "node",
+@@ -449,6 +450,8 @@
+ 	unsigned long swapcached = 0;
+ 
+ 	si_meminfo_node(&i, nid);
++	i.totalram = privos_spoof_pages(i.totalram);
++	i.freeram = privos_spoof_pages(i.freeram);
+ 	sreclaimable = node_page_state_pages(pgdat, NR_SLAB_RECLAIMABLE_B);
+ 	sunreclaimable = node_page_state_pages(pgdat, NR_SLAB_UNRECLAIMABLE_B);
+ #ifdef CONFIG_SWAP
+--- a/drivers/firmware/dmi-id.c
++++ b/drivers/firmware/dmi-id.c
+@@ -11,6 +11,7 @@
+ #include <linux/dmi.h>
+ #include <linux/device.h>
+ #include <linux/slab.h>
++#include <linux/privos_spoof.h>
+ 
+ struct dmi_device_attribute{
+ 	struct device_attribute dev_attr;
+@@ -25,7 +26,7 @@
+ {
+ 	int field = to_dmi_dev_attr(attr)->field;
+ 	ssize_t len;
+-	len = scnprintf(page, PAGE_SIZE, "%s\n", dmi_get_system_info(field));
++	len = scnprintf(page, PAGE_SIZE, "%s\n", privos_spoof_dmi(field, dmi_get_system_info(field)));
+ 	page[len-1] = '\n';
+ 	return len;
+ }
+@@ -111,7 +112,7 @@
+ 		const char *c;
+ 		char *t;
+ 
+-		c = dmi_get_system_info(f->field);
++		c = privos_spoof_dmi(f->field, dmi_get_system_info(f->field));
+ 		if (!c)
+ 			continue;
+ 
+--- a/drivers/gpu/drm/drm_edid.c
++++ b/drivers/gpu/drm/drm_edid.c
+@@ -40,6 +40,7 @@
+ #include <linux/seq_buf.h>
+ #include <linux/slab.h>
+ #include <linux/vga_switcheroo.h>
++#include <linux/privos_spoof.h>
+ 
+ #include <drm/drm_drv.h>
+ #include <drm/drm_edid.h>
+@@ -7058,8 +7059,20 @@
+ 					       const struct drm_edid *drm_edid)
+ {
+ 	struct drm_device *dev = connector->dev;
++	struct drm_edid shown;
+ 	int ret;
+ 
++	/* PrivOS "Hardware Spoof": the desktop (and through it every program) gets another serial number, the driver goes on with the real one */
++	shown.edid = NULL;
++	if (drm_edid && privos_spoofing()) {
++		shown.edid = kmemdup(drm_edid->edid, drm_edid->size, GFP_KERNEL);
++		if (!shown.edid)
++			return -ENOMEM;
++		shown.size = drm_edid->size;
++		privos_spoof_edid((u8 *)shown.edid, shown.size);
++		drm_edid = &shown;
++	}
++
+ 	if (connector->edid_blob_ptr) {
+ 		const void *old_edid = connector->edid_blob_ptr->data;
+ 		size_t old_edid_size = connector->edid_blob_ptr->length;
+@@ -7101,6 +7114,7 @@
+ 	}
+ 
+ out:
++	kfree(shown.edid);
+ 	return ret;
+ }
+ 
+--- a/drivers/hid/hid-core.c
++++ b/drivers/hid/hid-core.c
+@@ -32,6 +32,7 @@
+ #include <linux/hiddev.h>
+ #include <linux/hid-debug.h>
+ #include <linux/hidraw.h>
++#include <linux/privos_spoof.h>
+ 
+ #include "hid-ids.h"
+ 
+@@ -2924,6 +2925,7 @@
+ static int hid_uevent(const struct device *dev, struct kobj_uevent_env *env)
+ {
+ 	const struct hid_device *hdev = to_hid_device(dev);
++	char uniq[PRIVOS_UNIQ_MAX];
+ 
+ 	if (add_uevent_var(env, "HID_ID=%04X:%08X:%08X",
+ 			hdev->bus, hdev->vendor, hdev->product))
+@@ -2935,7 +2937,7 @@
+ 	if (add_uevent_var(env, "HID_PHYS=%s", hdev->phys))
+ 		return -ENOMEM;
+ 
+-	if (add_uevent_var(env, "HID_UNIQ=%s", hdev->uniq))
++	if (add_uevent_var(env, "HID_UNIQ=%s", privos_spoof_uniq(hdev->uniq, uniq)))
+ 		return -ENOMEM;
+ 
+ 	if (add_uevent_var(env, "MODALIAS=hid:b%04Xg%04Xv%08Xp%08X",
+--- a/drivers/hid/hidraw.c
++++ b/drivers/hid/hidraw.c
+@@ -29,6 +29,7 @@
+ #include <linux/string.h>
+ 
+ #include <linux/hidraw.h>
++#include <linux/privos_spoof.h>
+ 
+ static int hidraw_major;
+ static struct cdev hidraw_cdev;
+@@ -497,11 +498,14 @@
+ 		if (len > field_len)
+ 			len = field_len;
+ 		return copy_to_user(user_arg, hid->phys, len) ?  -EFAULT : len;
+-	case HIDIOCGRAWUNIQ(0):
++	case HIDIOCGRAWUNIQ(0): {
++		char uniq[PRIVOS_UNIQ_MAX];
++
+ 		field_len = strlen(hid->uniq) + 1;
+ 		if (len > field_len)
+ 			len = field_len;
+-		return copy_to_user(user_arg, hid->uniq, len) ?  -EFAULT : len;
++		return copy_to_user(user_arg, privos_spoof_uniq(hid->uniq, uniq), len) ?  -EFAULT : len;
++	}
+ 	}
+ 
+ 	return -EINVAL;
+--- a/drivers/input/evdev.c
++++ b/drivers/input/evdev.c
+@@ -23,6 +23,7 @@
+ #include <linux/major.h>
+ #include <linux/device.h>
+ #include <linux/cdev.h>
++#include <linux/privos_spoof.h>
+ #include "input-compat.h"
+ 
+ struct evdev {
+@@ -1171,8 +1172,11 @@
+ 	case EVIOCGPHYS(0):
+ 		return str_to_user(dev->phys, size, p);
+ 
+-	case EVIOCGUNIQ(0):
+-		return str_to_user(dev->uniq, size, p);
++	case EVIOCGUNIQ(0): {
++		char uniq[PRIVOS_UNIQ_MAX];
++
++		return str_to_user(privos_spoof_uniq(dev->uniq, uniq), size, p);
++	}
+ 
+ 	case EVIOC_MASK_SIZE(EVIOCSFF):
+ 		if (input_ff_effect_from_user(p, size, &effect))
+--- a/drivers/input/input.c
++++ b/drivers/input/input.c
+@@ -26,6 +26,7 @@
+ #include <linux/kstrtox.h>
+ #include <linux/mutex.h>
+ #include <linux/rcupdate.h>
++#include <linux/privos_spoof.h>
+ #include "input-compat.h"
+ #include "input-core-private.h"
+ #include "input-poller.h"
+@@ -1108,6 +1109,7 @@
+ 	struct input_dev *dev = container_of(v, struct input_dev, node);
+ 	const char *path = kobject_get_path(&dev->dev.kobj, GFP_KERNEL);
+ 	struct input_handle *handle;
++	char uniq[PRIVOS_UNIQ_MAX];
+ 
+ 	seq_printf(seq, "I: Bus=%04x Vendor=%04x Product=%04x Version=%04x\n",
+ 		   dev->id.bustype, dev->id.vendor, dev->id.product, dev->id.version);
+@@ -1115,7 +1117,7 @@
+ 	seq_printf(seq, "N: Name=\"%s\"\n", dev->name ? dev->name : "");
+ 	seq_printf(seq, "P: Phys=%s\n", dev->phys ? dev->phys : "");
+ 	seq_printf(seq, "S: Sysfs=%s\n", path ? path : "");
+-	seq_printf(seq, "U: Uniq=%s\n", dev->uniq ? dev->uniq : "");
++	seq_printf(seq, "U: Uniq=%s\n", dev->uniq ? privos_spoof_uniq(dev->uniq, uniq) : "");
+ 	seq_puts(seq, "H: Handlers=");
+ 
+ 	list_for_each_entry(handle, &dev->h_list, d_node)
+@@ -1666,6 +1668,7 @@
+ static int input_dev_uevent(const struct device *device, struct kobj_uevent_env *env)
+ {
+ 	const struct input_dev *dev = to_input_dev(device);
++	char uniq[PRIVOS_UNIQ_MAX];
+ 
+ 	INPUT_ADD_HOTPLUG_VAR("PRODUCT=%x/%x/%x/%x",
+ 				dev->id.bustype, dev->id.vendor,
+@@ -1675,7 +1678,7 @@
+ 	if (dev->phys)
+ 		INPUT_ADD_HOTPLUG_VAR("PHYS=\"%s\"", dev->phys);
+ 	if (dev->uniq)
+-		INPUT_ADD_HOTPLUG_VAR("UNIQ=\"%s\"", dev->uniq);
++		INPUT_ADD_HOTPLUG_VAR("UNIQ=\"%s\"", privos_spoof_uniq(dev->uniq, uniq));
+ 
+ 	INPUT_ADD_HOTPLUG_BM_VAR("PROP=", dev->propbit, INPUT_PROP_MAX);
+ 
+--- a/drivers/power/supply/power_supply_sysfs.c
++++ b/drivers/power/supply/power_supply_sysfs.c
+@@ -16,6 +16,7 @@
+ #include <linux/slab.h>
+ #include <linux/stat.h>
+ #include <linux/string_helpers.h>
++#include <linux/privos_spoof.h>
+ 
+ #include "power_supply.h"
+ 
+@@ -553,6 +554,8 @@
+ 	line = strchr(prop_buf, '\n');
+ 	if (line)
+ 		*line = 0;
++	if (prop == POWER_SUPPLY_PROP_SERIAL_NUMBER)
++		privos_spoof_serial(prop_buf, PAGE_SIZE);
+ 
+ 	return add_uevent_var(env, "POWER_SUPPLY_%s=%s",
+ 			      pwr_attr->prop_name, prop_buf);
+--- a/fs/proc/meminfo.c
++++ b/fs/proc/meminfo.c
+@@ -18,6 +18,7 @@
+ #include <linux/cma.h>
+ #endif
+ #include <linux/zswap.h>
++#include <linux/privos_spoof.h>
+ #include <asm/page.h>
+ #include "internal.h"
+ 
+@@ -27,6 +28,9 @@
+ 
+ static void show_val_kb(struct seq_file *m, const char *s, unsigned long num)
+ {
++	/* PrivOS "Hardware Spoof": less memory than there is, and as much less of every part. (Swap is no memory.) */
++	if (privos_spoofing() && strncmp(s, "Swap", 4) && strncmp(s, "Commit", 6) && strncmp(s, "Vmalloc", 7))
++		num = privos_spoof_pages(num);
+ 	seq_put_decimal_ull_width(m, s, num << (PAGE_SHIFT - 10), 8);
+ 	seq_write(m, " kB\n", 4);
+ }
+@@ -122,7 +126,7 @@
+ 	show_val_kb(m, "NFS_Unstable:   ", 0);
+ 	show_val_kb(m, "Bounce:         ", 0);
+ 	show_val_kb(m, "WritebackTmp:   ", 0);
+-	show_val_kb(m, "CommitLimit:    ", vm_commit_limit());
++	show_val_kb(m, "CommitLimit:    ", privos_spoof_pages(vm_commit_limit() - i.totalswap) + i.totalswap);
+ 	show_val_kb(m, "Committed_AS:   ", committed);
+ 	seq_printf(m, "VmallocTotal:   %8lu kB\n",
+ 		   (unsigned long)VMALLOC_TOTAL >> 10);
+--- a/fs/sysfs/file.c
++++ b/fs/sysfs/file.c
+@@ -16,6 +16,7 @@
+ #include <linux/mutex.h>
+ #include <linux/seq_file.h>
+ #include <linux/mm.h>
++#include <linux/privos_spoof.h>
+ 
+ #include "sysfs.h"
+ 
+@@ -65,6 +66,8 @@
+ 	count = ops->show(kobj, of->kn->priv, buf);
+ 	if (count < 0)
+ 		return count;
++	if (privos_spoofing() && count < (ssize_t)PAGE_SIZE)
++		privos_spoof_sysfs(kobj, of->kn->name, buf, count);
+ 
+ 	/*
+ 	 * The code works fine with PAGE_SIZE return but it's likely to
+@@ -314,7 +317,7 @@
+ 		key = attr->key ?: (struct lock_class_key *)&attr->skey;
+ #endif
+ 
+-	kn = __kernfs_create_file(parent, attr->name, mode & 0777, uid, gid,
++	kn = __kernfs_create_file(parent, attr->name, privos_sysfs_mode(attr->name, mode & 0777), uid, gid,
+ 				  PAGE_SIZE, ops, (void *)attr, ns, key);
+ 	if (IS_ERR(kn)) {
+ 		if (PTR_ERR(kn) == -EEXIST)
+@@ -349,7 +352,7 @@
+ 		key = attr->key ?: (struct lock_class_key *)&attr->skey;
+ #endif
+ 
+-	kn = __kernfs_create_file(parent, attr->name, mode & 0777, uid, gid,
++	kn = __kernfs_create_file(parent, attr->name, privos_sysfs_mode(attr->name, mode & 0777), uid, gid,
+ 				  size, ops, (void *)attr, ns, key);
+ 	if (IS_ERR(kn)) {
+ 		if (PTR_ERR(kn) == -EEXIST)
+--- a/include/linux/privos_spoof.h
++++ b/include/linux/privos_spoof.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* PrivOS "Hardware Spoof": what programs are told about this computer. See arch/x86/kernel/privos_spoof.c */
++#ifndef _LINUX_PRIVOS_SPOOF_H
++#define _LINUX_PRIVOS_SPOOF_H
++
++#include <linux/jump_label.h>
++#include <linux/types.h>
++
++struct kobject;
++struct pt_regs;
++
++#define PRIVOS_UNIQ_MAX 128
++
++#ifdef CONFIG_PRIVOS_SPOOF
++DECLARE_STATIC_KEY_FALSE(privos_spoof_on);		/* there is a set of values for this start */
++DECLARE_STATIC_KEY_FALSE(privos_spoof_trap);		/* CPUID outside the kernel fails and is answered by privos_spoof_cpuid() */
++
++static inline bool privos_spoofing(void) { return static_branch_unlikely(&privos_spoof_on); }
++static inline bool privos_trapping(void) { return static_branch_unlikely(&privos_spoof_trap); }
++
++/* the processor */
++bool privos_spoof_cpuid(struct pt_regs *regs);		/* a #GP of a program: true when it was CPUID and has its answer now */
++void privos_cpuid_sync(bool guest);			/* arch/x86/kernel/process.c */
++void privos_spoof_kvm(bool guest);			/* a virtual machine asks its own processor */
++const char *privos_spoof_cpu_name(const char *real);
++unsigned int privos_spoof_l3(void);			/* KiB of one L3 cache, 0: the real size */
++unsigned long privos_spoof_lpj(unsigned long real);
++
++/* mainboard and firmware (enum dmi_field), memory */
++const char *privos_spoof_dmi(int field, const char *real);
++unsigned long privos_spoof_pages(unsigned long pages);
++
++/* numbers that belong to one device only */
++void privos_spoof_serial(char *text, size_t size);	/* in place; the length stays */
++const char *privos_spoof_uniq(const char *real, char tmp[PRIVOS_UNIQ_MAX]);
++void privos_spoof_edid(u8 *edid, size_t size);
++void privos_spoof_sysfs(struct kobject *kobj, const char *name, char *buf, size_t count);
++umode_t privos_sysfs_mode(const char *name, umode_t mode);
++bool privos_spoof_mac(void);				/* the built-in address of a network card is not told */
++#else
++static inline bool privos_spoofing(void) { return false; }
++static inline bool privos_trapping(void) { return false; }
++static inline bool privos_spoof_cpuid(struct pt_regs *regs) { return false; }
++static inline void privos_spoof_kvm(bool guest) { }
++static inline const char *privos_spoof_cpu_name(const char *real) { return real; }
++static inline unsigned int privos_spoof_l3(void) { return 0; }
++static inline unsigned long privos_spoof_lpj(unsigned long real) { return real; }
++static inline const char *privos_spoof_dmi(int field, const char *real) { return real; }
++static inline unsigned long privos_spoof_pages(unsigned long pages) { return pages; }
++static inline void privos_spoof_serial(char *text, size_t size) { }
++static inline const char *privos_spoof_uniq(const char *real, char *tmp) { return real; }
++static inline void privos_spoof_edid(u8 *edid, size_t size) { }
++static inline void privos_spoof_sysfs(struct kobject *kobj, const char *name, char *buf, size_t count) { }
++static inline umode_t privos_sysfs_mode(const char *name, umode_t mode) { return mode; }
++static inline bool privos_spoof_mac(void) { return false; }
++#endif
++
++#endif
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -73,6 +73,7 @@
+ #include <generated/utsrelease.h>
+ 
+ #include <linux/uaccess.h>
++#include <linux/privos_spoof.h>
+ #include <asm/io.h>
+ #include <asm/unistd.h>
+ 
+@@ -2949,6 +2950,10 @@
+ 
+ 	si_meminfo(info);
+ 	si_swapinfo(info);
++	info->totalram = privos_spoof_pages(info->totalram);
++	info->freeram = privos_spoof_pages(info->freeram);
++	info->sharedram = privos_spoof_pages(info->sharedram);
++	info->bufferram = privos_spoof_pages(info->bufferram);
+ 
+ 	/*
+ 	 * If the sum of all the available memory (i.e. ram + swap)
+--- a/net/core/rtnetlink.c
++++ b/net/core/rtnetlink.c
+@@ -59,6 +59,7 @@
+ #include <net/addrconf.h>
+ #endif
+ #include <linux/dpll.h>
++#include <linux/privos_spoof.h>
+ 
+ #include "dev.h"
+ 
+@@ -2177,7 +2178,7 @@
+ 	    nla_put_s32(skb, IFLA_NEW_IFINDEX, new_ifindex) < 0)
+ 		goto nla_put_failure;
+ 
+-	if (memchr_inv(dev->perm_addr, '\0', dev->addr_len) &&
++	if (!privos_spoof_mac() && memchr_inv(dev->perm_addr, '\0', dev->addr_len) &&
+ 	    nla_put(skb, IFLA_PERM_ADDRESS, dev->addr_len, dev->perm_addr))
+ 		goto nla_put_failure;
+ 
+--- a/net/ethtool/ioctl.c
++++ b/net/ethtool/ioctl.c
+@@ -28,6 +28,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/utsname.h>
+ #include <linux/ethtool_netlink.h>
++#include <linux/privos_spoof.h>
+ #include <net/devlink.h>
+ #include <net/ipv6.h>
+ #include <net/flow_offload.h>
+@@ -2661,7 +2662,7 @@
+ 	if (copy_to_user(useraddr, &epaddr, sizeof(epaddr)))
+ 		return -EFAULT;
+ 	useraddr += sizeof(epaddr);
+-	if (copy_to_user(useraddr, dev->perm_addr, epaddr.size))
++	if (copy_to_user(useraddr, privos_spoof_mac() ? dev->dev_addr : dev->perm_addr, epaddr.size))
+ 		return -EFAULT;
+ 	return 0;
+ }
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -3283,6 +3283,11 @@
+ 			    rdev->wiphy.vht_capa_mod_mask))
+ 			goto nla_put_failure;
+ 
++		/* PrivOS: the built-in addresses are only for whoever sets up the network */
++		if (!ns_capable_noaudit(&init_user_ns, CAP_NET_ADMIN)) {
++			state->split_start++;
++			break;
++		}
+ 		if (nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN,
+ 			    rdev->wiphy.perm_addr))
+ 			goto nla_put_failure;

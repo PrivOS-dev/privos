@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+"""privos-pkg (alias: pkg): install and remove software on PrivOS. Run it without arguments for the list of commands;
+the manual is docs/PACKAGES.md."""
+import sys
+
+sys.path.insert(0, '/usr/lib/privos/pkg')
+from privos_pkg.cli import main    # noqa: E402
+
+if __name__ == '__main__':
+    sys.exit(main())

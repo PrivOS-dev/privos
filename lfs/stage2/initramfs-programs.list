@@ -1,0 +1,32 @@
+# Programs in the initramfs (looked up in /usr/bin and /usr/sbin; libraries are found automatically).
+bash
+cat
+mv
+cut
+dmesg
+find
+grep
+head
+ln
+ls
+mkdir
+mknod
+modprobe
+mount
+rmdir
+sed
+setsid
+sleep
+sort
+switch_root
+blkid
+sync
+tail
+tr
+umount
+uname
+xargs
+# for an encrypted root (rd.luks.uuid=...): the installer offers disk encryption when cryptsetup is installed. privos-unlock asks for the passphrase or
+# the emergency code and waits for the key stick
+?cryptsetup
+?privos-unlock

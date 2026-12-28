@@ -1,0 +1,149 @@
+<section class="wrap hero" id="intro">
+<div class="hero-text">
+<p class="eyebrow">Early-Access-Beta {{version}} · freie Software</p>
+<h1>Ein Linux, das alles durch Tor schickt.</h1>
+<p class="lead">PrivOS ist ein kleines Betriebssystem, komplett von Grund auf gebaut: Linux From Scratch 13.1, ein gehärteter Kernel und ein eigener Desktop. Jede Verbindung verlässt den Rechner über Tor, und du bestimmst pro App, was daran vorbei darf.</p>
+<p class="cta"><a class="btn primary" href="#download">PrivOS {{version}} herunterladen</a><a class="btn" href="#install">In einer virtuellen Maschine starten</a></p>
+<div class="note warn"><p><strong>Early-Access-Beta.</strong> Das ist eine Testversion: Es kann etwas kaputtgehen, und manches fehlt noch. PrivOS wurde in virtuellen Maschinen gebaut und getestet. Auf echten Computern lief es noch nicht, und niemand außerhalb des Projekts hat seine Sicherheit geprüft. <a href="#limits">Was es (noch) nicht kann</a></p></div>
+</div>
+<figure class="hero-shot">
+<div class="frame"><img src="@/assets/shots/start.webp" width="1280" height="800" alt="Der PrivOS-Startbildschirm mit fünf Karten: Desktop, Terminal, Gateway, Private und Install" fetchpriority="high"></div>
+<figcaption>Der Startbildschirm. Ein kleines Programm zeichnet ihn direkt auf den Bildschirm; er ist da, sobald der Kernel läuft.</figcaption>
+</figure>
+</section>
+
+<section class="block" id="features">
+<div class="wrap">
+<h2>Was es kann</h2>
+<p class="sub">Wenig läuft, wenig RAM, nichts telefoniert nach Hause. PrivOS soll das Hauptsystem für deine Tor-Arbeit sein: auf einem Desktop, auf einem Laptop oder in einer virtuellen Maschine.</p>
+<ul class="cards">
+<li class="feature"><h3>Alles über Tor</h3><p>Der gesamte Verkehr des Desktops verlässt den Rechner über Tor. Die Firewall schließt im Zweifel zu: Bis ihre Regeln geladen sind, und immer wenn Tor ausfällt, kommt nichts hinaus. IPv6 ist aus. Auf Wunsch läuft ein VPN vor Tor (Mullvad oder jede WireGuard-Datei).</p></li>
+<li class="feature amber"><h3>Du entscheidest pro App</h3><p>Tor, ein VPN oder gar kein Internet: Jede App kann ihren eigenen Weg haben. Ein Sprachchat oder ein Spiel, das Tor nicht tragen kann, geht dann über das VPN, nie mit deiner eigenen Adresse. Eine App aus Tor zu nehmen verlangt das Passwort von root; ein Programm, das als du läuft, kann es also nicht selbst tun.</p></li>
+<li class="feature pink"><h3>Eine Private-Sitzung</h3><p>Ein Gast-Desktop, der nur im RAM lebt. Home-Ordner, temporäre Dateien und Protokolle sind weg, wenn du gehst. Ein Test prüft das, indem er danach das ganze Plattenabbild durchsucht.</p></li>
+<li class="feature teal"><h3>Ein gehärteter Kernel</h3><p>Linux 7.1.8 mit Lockdown, Yama, Landlock und ausschließlich signierten Modulen. Kein <code>/dev/mem</code>, kein kexec, kein io_uring. User-Namespaces sind an, weil die Sandboxes des Browsers und von Flatpak sie brauchen (ein Schalter stellt sie ab). Kein sudo, kein polkit: Die wenigen Programme, die root brauchen, sind kleine Helfer mit einer Aufgabe.</p></li>
+<li class="feature"><h3>Ein eigener Desktop</h3><p>Hyprland mit einer Shell, die für PrivOS geschrieben wurde: Leiste, Starter, Benachrichtigungen, Sperrbildschirm und ein Einstellungsfenster. Screenshots mit Bearbeitung, Musiktasten, ein Nachtlicht, eine App-Sperre mit PIN. Ruhige Animationen (abschaltbar), ein Klangthema, mehrere Bildschirme.</p></li>
+<li class="feature"><h3>Ein Tresor für mehr als Dateien</h3><p>Dateien, Passwörter, 2FA-Codes und Notizen, verschlüsselt mit einem eigenen Passwort. Der Tresor tippt eine Anmeldung für dich in das Fenster und liest QR-Codes vom Bildschirm. Fotos kommen per QR-Code vom Handy, und Dateien gehen über Tor an Freunde.</p></li>
+<li class="feature"><h3>Klein und ruhig</h3><p>Rund 440 MB RAM mit laufendem Desktop, 330 MB in der Textkonsole. Wenige Dienste, nichts, das nach Hause funkt. Es startet von einem USB-Stick oder einer virtuellen Platte und wächst beim ersten Start auf die Größe der Platte.</p></li>
+<li class="feature"><h3>Ein richtiger Installer</h3><p>Eine Platte löschen, neben Windows installieren oder von Hand partitionieren. Auf Wunsch LUKS2-Plattenverschlüsselung, mit einer Passphrase oder mit <strong>einem USB-Stick als Schlüssel</strong>: Ohne den Stick startet der Rechner nicht, und die Platte ist unlesbar. BIOS und UEFI.</p></li>
+<li class="feature"><h3>Für Computer und VMs</h3><p>Treiber und Firmware für Intel-, AMD- und NVIDIA-Grafik, NVMe-, SATA- und USB-Platten, WLAN, Ton und Touchpads; Laptop-Grundlagen wie Akku, Helligkeitstasten und Schlaf mit gesperrtem Bildschirm. Auf Wunsch erfahren Programme andere Namen für die Hardware. Bisher in virtuellen Maschinen getestet.</p></li>
+<li class="feature"><h3>Offen und überprüfbar</h3><p>Freie Software (GPL-3.0-or-later). Alle 228 Bestandteile des Abbilds sind mit Lizenz und Quelle aufgelistet; zu einer Version gehört jedes Quellarchiv. Du kannst es selbst bauen, ohne root.</p></li>
+</ul>
+</div>
+</section>
+
+<section class="block" id="screens">
+<div class="wrap">
+<h2>Bilder</h2>
+<p class="sub">Die Oberfläche ist standardmäßig englisch; Deutsch wählst du pro Konto. Ein Klick auf ein Bild zeigt es in voller Größe.</p>
+<div class="gallery">
+<figure class="shot"><a class="frame" href="@/assets/shots/desktop.webp"><img src="@/assets/shots/desktop.webp" width="1280" height="800" alt="Ein Terminal auf dem PrivOS-Desktop mit der Systemübersicht, dem Logo, dem Kernel, dem Lockdown-Modus und dem Netzwerkmodus" loading="lazy"></a><figcaption>Der Desktop mit einem Terminal. Die Übersicht zeigt Version, Kernel, Lockdown-Modus und dass das Netzwerk Tor ist.</figcaption></figure>
+<figure class="shot"><a class="frame" href="@/assets/shots/tiled.webp"><img src="@/assets/shots/tiled.webp" width="1280" height="800" alt="Zwei Terminalfenster nebeneinander: der PrivOS-Systemcheck und htop" loading="lazy"></a><figcaption>Fenster werden gekachelt. Hier: der Systemcheck (<code>privos-check</code>) und htop.</figcaption></figure>
+<figure class="shot"><a class="frame" href="@/assets/shots/gateway.webp"><img src="@/assets/shots/gateway.webp" width="1280" height="800" alt="Die Gateway-Zentrale: Tor verbunden, Circuits und für jede App die Wahl zwischen Tor, dem VPN und keinem Internet" loading="lazy"></a><figcaption>Das Gateway: der Zustand von Tor, seine Circuits, Bridges und der Weg jeder App ins Internet. (Aus der echten Shell mit Beispieldaten gerendert.)</figcaption></figure>
+<figure class="shot"><a class="frame" href="@/assets/shots/settings.webp"><img src="@/assets/shots/settings.webp" width="1280" height="800" alt="Das Einstellungsfenster auf der Seite Privacy and security: Bildschirmsperre, App-Sperre mit PIN, Schlüssel der Platte, Tresor" loading="lazy"></a><figcaption>Einstellungen: ein Fenster für Bildschirme, Ton, Energie, Tastatur, Netzwerk, Sprache und mehr. Diese Seite: die Bildschirmsperre, die App-Sperre mit PIN, der Schlüssel der Platte und der Tresor.</figcaption></figure>
+<figure class="shot"><a class="frame" href="@/assets/shots/launcher.webp"><img src="@/assets/shots/launcher.webp" width="1280" height="800" alt="Der Anwendungsstarter über dem PrivOS-Hintergrundbild" loading="lazy"></a><figcaption>Der Starter (kurz auf <code>Super</code> oder die Windows-Taste drücken): tippen, Pfeiltasten, Enter.</figcaption></figure>
+<figure class="shot"><a class="frame" href="@/assets/shots/private.webp"><img src="@/assets/shots/private.webp" width="1280" height="800" alt="Die Private-Sitzung: rosa Hintergrundbild und eine rosa Markierung in der Leiste" loading="lazy"></a><figcaption>Eine Private-Sitzung hat ihre eigene Farbe, und die Leiste zeigt, wie viel RAM sie hält. (Aus der echten Shell gerendert.)</figcaption></figure>
+<figure class="shot"><a class="frame" href="@/assets/shots/installer.webp"><img src="@/assets/shots/installer.webp" width="1280" height="800" alt="Die Installer-Seite zur Art der Installation: neben anderen Systemen, ganze Platte löschen oder von Hand partitionieren" loading="lazy"></a><figcaption>Der Installer fragt eins nach dem anderen: neben anderen Systemen, die ganze Platte oder von Hand. Die letzte Seite sagt genau, was passieren wird; vor dem Y wird nichts verändert.</figcaption></figure>
+<figure class="shot"><a class="frame" href="@/assets/shots/installer-crypt.webp"><img src="@/assets/shots/installer-crypt.webp" width="1280" height="800" alt="Die Installer-Seite zur Verschlüsselung: eine Passphrase, ein USB-Stick als Schlüssel oder beides" loading="lazy"></a><figcaption>Optionale Plattenverschlüsselung (LUKS2): eine Passphrase, ein USB-Stick als Schlüssel oder beides.</figcaption></figure>
+</div>
+</div>
+</section>
+
+<section class="block" id="download">
+<div class="wrap">
+<h2>Download</h2>
+<p class="sub">PrivOS {{version}} kommt als ein <strong>Plattenabbild</strong>, nicht als ISO. Das Abbild leistet hier, wofür eine ISO da wäre: Es startet auf BIOS- und UEFI-Rechnern, läuft von einem USB-Stick oder in einer virtuellen Maschine und installiert sich mit der Karte <em>Install</em> auf eine Platte.</p>
+{{downloads}}
+<div class="note warn"><p><strong>Bevor du anfängst:</strong> Secure Boot muss aus sein (der Bootloader ist noch nicht signiert). Wenn Windows BitLocker nutzt, halte den Wiederherstellungsschlüssel bereit, bevor du Secure Boot ausschaltest.</p></div>
+{{verify}}
+</div>
+</section>
+
+<section class="block" id="install">
+<div class="wrap">
+<h2>Starten</h2>
+<p class="sub">Du brauchst einen 64-Bit-PC (Intel oder AMD) mit UEFI oder dem alten BIOS und 2 GB RAM oder mehr (4 GB sind bequem). Zum Installieren eine Platte mit mindestens 10 GiB oder 8 GiB freien Platz neben anderen Systemen.</p>
+<div class="ways">
+<div class="way">
+<h3>In einer virtuellen Maschine (QEMU)</h3>
+<p>Der schnellste Weg zum Ausprobieren. <strong>Arbeite mit deiner eigenen Kopie</strong>: Alles, was du darin tust, wird in diese Datei geschrieben.</p>
+<pre class="cmd"><code>zstd -d {{img_name}} -o privos.img
+qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 3G \
+  -drive file=privos.img,format=raw,if=virtio \
+  -vga std -nic user</code></pre>
+<p class="muted">Mit einer zweiten, leeren Platte von 12 GiB oder mehr kannst du den Installer ausprobieren. <code>-vga std</code> gibt es in jedem QEMU, aber der Bildschirm behält seine Größe, wenn du das Fenster veränderst; mit dem virtio-Grafikgerät (<code>-device virtio-vga</code>) folgt er dem Fenster. Manche Distributionen liefern dieses Gerät als eigenes Paket, und QEMU meldet &bdquo;not a valid device model name&ldquo;, wenn es fehlt. Unter Windows oder macOS hat QEMU andere Beschleuniger (<code>-accel whpx</code>, <code>-accel hvf</code>, mit <code>-cpu max</code>); getestet wurde nur KVM.</p>
+</div>
+<div class="way">
+<h3>VirtualBox, VMware, virt-manager</h3>
+<p>Diese wollen die Platte in ihrem eigenen Format. Wandle das entpackte Abbild um (<code>qemu-img</code> gehört zu QEMU):</p>
+<pre class="cmd"><code>qemu-img convert -f raw -O vdi   privos.img privos.vdi    # VirtualBox
+qemu-img convert -f raw -O vmdk  privos.img privos.vmdk   # VMware
+qemu-img convert -f raw -O qcow2 privos.img privos.qcow2  # virt-manager, Boxes</code></pre>
+<p class="muted">Leg eine 64-Bit-Linux-Maschine mit 2 GB RAM oder mehr an und nimm die umgewandelte Datei als Platte (BIOS oder EFI gehen beide). Diese Programme wurden <strong>nicht getestet</strong>; getestet wurde nur QEMU/KVM.</p>
+</div>
+<div class="way">
+<h3>Auf einem echten Computer (USB-Stick)</h3>
+<p>Du brauchst einen Stick mit 8 GB oder mehr; <strong>alles darauf wird gelöscht</strong>. Schreib das Abbild <em>so, wie es ist</em> („DD-Modus“), nicht als ISO.</p>
+<pre class="cmd"><code>zstd -dc {{img_name}} | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
+<p class="muted">Prüfe das <code>X</code> zweimal: <code>dd</code> schreibt dorthin, wohin du es sagst. Unter Windows nimm <a href="https://rufus.ie" rel="noopener noreferrer">Rufus</a> („DD Image“ wählen), nachdem du die <code>.zst</code> entpackt hast (7-Zip 24 oder neuer kann das). Unter macOS balenaEtcher oder <code>dd</code>. Starte den Computer dann vom Stick (Bootmenü: oft F12, F11, F10, F9 oder Esc). <a href="@/docs/install.html">Alle Einzelheiten</a> (englisch).</p>
+</div>
+</div>
+<h3>Der erste Start</h3>
+<ol class="steps">
+<li>PrivOS zeigt einen Ladebildschirm und lässt dich die Passwörter von <code>root</code> und <code>user</code> wählen. Es gibt keine Standardpasswörter.</li>
+<li>Der Startbildschirm bietet seine Karten an: <strong>Desktop</strong> (alles über Tor), <strong>Terminal</strong>, <strong>Gateway</strong> (die Tor-Zentrale), <strong>Private</strong> (lebt nur im RAM) und auf einem Installationsmedium <strong>Install</strong>.</li>
+<li>Nutze es so vom Stick oder aus der VM, oder wähle <strong>Install</strong>: eine Platte löschen, freien Platz neben Windows nutzen oder von Hand partitionieren, auf Wunsch mit Plattenverschlüsselung. Die letzte Seite sagt dir, was passieren wird, und nichts ändert sich, bevor du es bestätigst.</li>
+</ol>
+<p>Bleibt der Bildschirm schwarz, starte neu und wähle im Bootmenü <em>PrivOS (safe graphics)</em>. <code>privos-hwinfo</code> schreibt einen Hardware-Bericht ohne Seriennummern und Adressen, den du weitergeben kannst.</p>
+</div>
+</section>
+
+<section class="block" id="limits">
+<div class="wrap narrow">
+<h2>Was es (noch) nicht kann</h2>
+<p class="sub">PrivOS ist ein Ein-Personen-Projekt bei seiner ersten Version. Das solltest du wissen, bevor du dich darauf verlässt.</p>
+<ul class="limits">
+<li><strong>Es lief noch nicht auf echten Computern.</strong> Die Treiber und die Firmware sind drin, aber Grafik auf echten GPUs, mehrere echte Bildschirme, WLAN-Chips, Schlaf, Touchpads, Lautsprecher und Mikrofone sind ungetestet. NVIDIA geht nur über den offenen nouveau-Treiber. Die Grafikkarte wird bei jedem Start ausprobiert; geht das schief, zeichnet der Prozessor, das ist langsamer.</li>
+<li><strong>Es hatte keine unabhängige Sicherheitsprüfung.</strong> Tor versteckt dich nicht vor jemandem, der beide Enden einer Verbindung beobachten kann, und ein Programm kann dich trotzdem an dem erkennen, was es sendet: einem Namen, einem Konto, einem Fingerabdruck.</li>
+<li><strong>Secure Boot wird nicht unterstützt.</strong> Der Bootloader ist nicht signiert. Mit Plattenverschlüsselung bleiben deine Daten unlesbar, aber die Boot-Dateien sind nicht gegen jemanden geschützt, der an den Rechner kommt.</li>
+<li><strong>Der Browser ist Zen (auf Firefox-Basis), nicht der Tor Browser.</strong> Sein Datenverkehr läuft durch Tor, aber er lässt dich nicht wie alle anderen Tor-Nutzer aussehen, und Websites können dich weiter an dem erkennen, was er preisgibt. Seine Macher veröffentlichen keine Signatur dafür. Bluetooth, Webcams, Thunderbolt und FireWire sind mit Absicht abgeschaltet.</li>
+<li><strong>Browser und Apps aktualisieren sich selbst, PrivOS nicht.</strong> Einmal am Tag schaut PrivOS über Tor nach einem neuen Browser und nach neuen Versionen deiner Apps (dafür gibt es einen Schalter). Für ein neues PrivOS drückst du in den Einstellungen auf einen Knopf. Die Update-Funktionen sind neu und wurden nur in virtuellen Maschinen getestet, und der Bootloader wird nicht erneuert.</li>
+<li>Das Abbild ist noch nicht Bit für Bit reproduzierbar, und die GPG-Signaturen der Quellarchive werden noch nicht geprüft.</li>
+</ul>
+<p>Mehr in der <a href="@/docs/security.html">Sicherheitsrichtlinie</a>, in den <a href="@/docs/hardware.html">Hardware-Hinweisen</a> und unter <em>Good to know</em> im <a href="@/de/docs/manual.html">Handbuch</a>.</p>
+</div>
+</section>
+
+<section class="block" id="faq">
+<div class="wrap narrow">
+<h2>Fragen</h2>
+<details><summary>Macht PrivOS mich anonym?</summary><div><p>Nicht von allein. PrivOS sorgt dafür, dass alles, was das System sendet, durch Tor geht und nichts versehentlich hinausgelangt. Es kann aber nicht verhindern, dass ein Programm einer Website sagt, wer du bist, und Tor schützt nicht vor jemandem, der beide Enden einer Verbindung beobachten kann. Eine unabhängige Sicherheitsprüfung gab es nicht. Lies die <a href="@/docs/security.html">Sicherheitsrichtlinie</a> (englisch).</p></div></details>
+<details><summary>Ist es wie Tails oder Whonix?</summary><div><p>Das sind ausgereifte Projekte, die viele Leute seit Jahren prüfen. PrivOS ist neu, die Arbeit einer Person, und hatte keine solche Prüfung. Hängt deine Sicherheit von deinen Werkzeugen ab, nimm ein System mit langer öffentlicher Geschichte.</p></div></details>
+<details><summary>Warum gibt es keine ISO?</summary><div><p>Das Plattenabbild leistet alles, was eine ISO hier leisten würde: Es startet auf BIOS- und UEFI-Rechnern, läuft von einem USB-Stick oder in einer VM und installiert sich auf eine Platte. Außerdem wächst es beim ersten Start auf die Größe deiner Platte. Schreib es im DD-Modus auf einen Stick (Rufus fragt danach), dann verhält es sich wie ein Installationsmedium.</p></div></details>
+<details><summary>Sprachanrufe und Spiele gehen über Tor nicht. Und jetzt?</summary><div><p>Richte ein VPN ein (<em>Einstellungen &gt; VPN</em>) und gib der App das VPN statt Tor (<em>Einstellungen &gt; Apps</em>). Das verlangt das Passwort von root, und nur diese App verlässt Tor. Die Server, mit denen sie spricht, sehen die Adresse des VPN. Einen Weg mit deiner eigenen Adresse gibt es nicht: Ohne VPN hat so eine App kein Internet.</p></div></details>
+<details><summary>Was passiert, wenn ich den Schlüssel-Stick verliere?</summary><div><p>Beim Installieren zeigt PrivOS einmal einen Notfall-Code. Auf Papier geschrieben öffnet er die Platte ohne den Stick, und in den Einstellungen kannst du jederzeit einen zweiten Stick machen. Sind Stick und Code beide weg, sind die Daten weg: Dann kann niemand helfen.</p></div></details>
+<details><summary>Ist der Browser der Tor Browser?</summary><div><p>Nein. PrivOS hat den Zen Browser, einen Browser auf Firefox-Basis, mit strengen Einstellungen (keine Telemetrie, kein WebRTC, nur HTTPS, Schutz vor Fingerabdrücken an), und die Firewall schickt alles, was er tut, durch Tor. Der Tor Browser ist ein veränderter Firefox, in dem alle Nutzer gleich aussehen sollen und jede Website ihren eigenen Tor-Kreislauf bekommt; der Zen hier tut davon nur einen Teil. Er ist kein Weg, in einer Seite anonym zu bleiben, bei der du dich anmeldest. Neue Versionen kommen von selbst, einmal am Tag, über Tor. Einzelheiten in der <a href="@/docs/security.html">Sicherheitsrichtlinie</a> (englisch).</p></div></details>
+<details><summary>Kann ich es auf meinem echten Computer nutzen?</summary><div><p>Dafür ist es gedacht, aber bisher lief es nur in virtuellen Maschinen. Probiere es zuerst von einem USB-Stick aus, ohne zu installieren. Geht etwas nicht, hat das Bootmenü einen Eintrag <em>safe graphics</em>, und <code>privos-hwinfo</code> schreibt einen Bericht, den du weitergeben kannst. Siehe die <a href="@/docs/hardware.html">Hardware-Hinweise</a> (englisch).</p></div></details>
+<details><summary>Warum Linux From Scratch?</summary><div><p>Weil dann jede Datei im System bekannt ist. Das Abbild besteht aus 228 Bestandteilen; jeder ist mit seiner Lizenz und dem Ort seines Quellcodes aufgelistet, und nichts ist drin, was nicht mit Absicht hineingekommen ist. Außerdem bleibt das System klein.</p></div></details>
+<details><summary>Wie aktualisiere ich es?</summary><div><p>Unter <em>Einstellungen &gt; Updates</em>: suchen, herunterladen (etwa 1 GB, durch Tor), installieren, neu starten. Eine neue Version wird nur mit der Signatur des Projekts angenommen. Konten, Dateien, Apps und Einstellungen bleiben, und die Version davor bleibt auf der Platte: Kannst du dich in der neuen nicht anmelden, schalte den Computer aus und wieder ein. Es geht auch von Hand, aus einer Datei oder von einem Stick. <a href="@/docs/update.html">Alle Einzelheiten</a> (englisch).</p></div></details>
+<details><summary>Unter welcher Lizenz steht es?</summary><div><p>Die eigenen Dateien von PrivOS (die Shell, der Startbildschirm, der Installer, die Skripte, die Tests und die Dokumente) sind freie Software unter der GNU General Public License, Version 3 oder jeder späteren. Die Programme im Abbild haben ihre eigenen freien Lizenzen: Die <a href="@/docs/third-party.html">Liste</a> (englisch) nennt sie alle. Der Name PrivOS und das Logo gehören nicht zur Lizenz: Frag, bevor du sie für etwas anderes nutzt.</p></div></details>
+<details><summary>Hat PrivOS etwas mit „PrivOS AI“ zu tun?</summary><div><p>Nein. Andere Projekte heißen genauso oder ähnlich: die KI-Plattform für Unternehmen von <a href="https://privos.ai/" rel="noopener noreferrer">PrivOS AI</a> und <a href="https://github.com/polkaulfield/privOS-builder" rel="noopener noreferrer">privOS-builder</a>, ein kleines Ubuntu-basiertes Projekt. Dieses PrivOS ist ein eigenes Linux-System, von Grund auf gebaut, und hat mit ihnen nichts zu tun. Suchst du eines davon, folge den Links.</p></div></details>
+<details><summary>Wie melde ich ein Problem?</summary><div><p>Bei einem Hardware-Problem führe <code>privos-hwinfo -o report.txt</code> aus und gib den Bericht weiter.{{issues}} Ein Sicherheitsproblem melde bitte privat: Die <a href="@/docs/security.html">Sicherheitsrichtlinie</a> (englisch) sagt, wie.</p></div></details>
+</div>
+</section>
+
+<section class="block" id="docs">
+<div class="wrap">
+<h2>Dokumentation</h2>
+<p class="sub">Alles ist aufgeschrieben. Das Handbuch ist deutsch; die übrigen Dokumente gibt es auf Englisch.</p>
+<ul class="cards docs-list">
+<li><a class="card" href="@/de/docs/manual.html"><span class="card-title">Handbuch</span><span class="card-text">Der Startbildschirm, der Desktop, die Einstellungen, das Gateway, die Private-Sitzung, WLAN, Ton und wie du es selbst baust.</span></a></li>
+<li><a class="card" href="@/docs/install.html"><span class="card-title">Installationsanleitung <span class="tag">EN</span></span><span class="card-text">Den USB-Stick schreiben, auf eine Platte installieren (auch neben Windows), Plattenverschlüsselung und was bei Problemen hilft.</span></a></li>
+<li><a class="card" href="@/docs/desktop.html"><span class="card-title">Was der Desktop kann <span class="tag">EN</span></span><span class="card-text">Der Weg jeder App ins Internet, der Netz-Wächter, die App-Sperre, Passwörter und 2FA-Codes, Screenshots, Musik, Nachtlicht.</span></a></li>
+<li><a class="card" href="@/docs/hardware.html"><span class="card-title">Hardware <span class="tag">EN</span></span><span class="card-text">Welche Hardware die Treiber und die Firmware dieser Version abdecken und was noch nicht getestet ist.</span></a></li>
+<li><a class="card" href="@/docs/security.html"><span class="card-title">Sicherheitsrichtlinie <span class="tag">EN</span></span><span class="card-text">Was PrivOS schützt, was nicht, und wie du ein Problem meldest.</span></a></li>
+<li><a class="card" href="@/docs/building.html"><span class="card-title">PrivOS bauen <span class="tag">EN</span></span><span class="card-text">Das Abbild selbst bauen, ohne root: Voraussetzungen, Schritte, Tests.</span></a></li>
+<li><a class="card" href="@/docs/third-party.html"><span class="card-title">Software von Dritten <span class="tag">EN</span></span><span class="card-text">Alle Bestandteile mit ihren Lizenzen, die Patches und wo es den Quellcode gibt.</span></a></li>
+</ul>
+<p>{{repo_link}}</p>
+</div>
+</section>

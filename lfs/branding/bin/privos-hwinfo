@@ -1,0 +1,836 @@
+#!/usr/bin/python3 -I
+"""privos-hwinfo - which hardware does this computer have, and does PrivOS drive it?
+
+Prints a report that is meant to be shared (bug reports, "does PrivOS run on my laptop?"). It contains no serial numbers, no MAC or
+IP addresses, no host or user names, no Wi-Fi names and nothing from your files: only what is needed to see which devices exist and
+which driver took them. Nothing is sent anywhere; you decide what to do with the text.
+
+    privos-hwinfo                 the report on the screen (run it as root to include the kernel messages)
+    privos-hwinfo -o FILE         the same into a file
+    privos-hwinfo --full          every PCI and USB device, virtual network cards, loaded modules
+    privos-hwinfo --json          machine readable
+
+At every boot a service (privos-hwinfo.service) makes a snapshot in /run/privos/ as root; run without root, this tool takes the kernel
+messages from that snapshot, because the kernel hides them from normal users.
+
+Tests: --root DIR reads sys/, proc/, etc/ and usr/share/hwdata/ from DIR instead of from the system, --dmesg FILE takes the
+kernel log from a file."""
+import argparse
+import glob
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+VERSION = 1
+ROOT = ''
+MAXLINE = 100
+
+
+# ------------------------------------------------------------------------------------------------ reading files
+def P(path):
+    return ROOT + path
+
+
+def rd(path, default='', limit=65536):
+    try:
+        with open(P(path), 'rb') as f:
+            return f.read(limit).decode('utf-8', 'replace').strip()
+    except OSError:
+        return default
+
+
+def rdb(path, limit=65536):
+    try:
+        with open(P(path), 'rb') as f:
+            return f.read(limit)
+    except OSError:
+        return b''
+
+
+def ls(path):
+    try:
+        return sorted(os.listdir(P(path)))
+    except OSError:
+        return []
+
+
+def link(path):
+    """Last component of a symbolic link ('' if it is none): /sys/.../driver -> .../drivers/iwlwifi gives iwlwifi."""
+    try:
+        return os.path.basename(os.readlink(P(path)))
+    except OSError:
+        return ''
+
+
+def real(path):
+    return os.path.realpath(P(path))[len(ROOT):] if ROOT else os.path.realpath(path)
+
+
+def exists(path):
+    return os.path.exists(P(path))
+
+
+def hexid(path):
+    v = rd(path)
+    try:
+        return int(v, 16)
+    except ValueError:
+        return None
+
+
+def hx(v, width=4):
+    return '????' if v is None else '%0*x' % (width, v)
+
+
+def gib(nbytes):
+    g = nbytes / 2 ** 30
+    return '%.1f GiB' % g if g >= 10 or g == int(g) else '%.2f GiB' % g if g >= 1 else '%d MiB' % round(nbytes / 2 ** 20)
+
+
+# ------------------------------------------------------------------------------------------------ what must not be in a report
+SECRETS = [
+    (re.compile(r'\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b'), 'xx:xx:xx:xx:xx:xx'),                       # MAC address
+    (re.compile(r'\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b'), '<uuid>'),
+    (re.compile(r'\b[0-9A-F]{4}-[0-9A-F]{4}\b'), '<volume-id>'),                                       # FAT volume id
+    (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), '<ip>'),
+    (re.compile(r'(?<![0-9a-zA-Z:])(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}(?![0-9a-zA-Z:])'), '<ip6>'),
+    (re.compile(r'(?<![0-9a-zA-Z:])(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?(?![0-9a-zA-Z:])'), '<ip6>'),
+    (re.compile(r'(?i)\b(serial(?: ?number)?|sn|s/n|wwn|wwid|uuid|guid)\b(\s*[=:]\s*)\S+'), r'\1\2<redacted>'),
+    (re.compile(r'(?i)\b(SerialNumber)\b\s+\S+'), r'\1 <redacted>'),
+]
+_names = []
+
+
+def private_names():
+    """Host name and the names of the real user accounts (not the standard ones): they are replaced in everything that is copied
+    from the system."""
+    if _names:
+        return _names
+    for n in (rd('/etc/hostname'), socket.gethostname() if not ROOT else ''):
+        if len(n) >= 3 and n.lower() not in ('privos', 'localhost', 'localhost.localdomain'):
+            _names.append((re.compile(r'(?i)\b%s\b' % re.escape(n)), '<host>'))
+    for line in rd('/etc/passwd').splitlines():
+        f = line.split(':')
+        try:
+            uid = int(f[2])
+        except (IndexError, ValueError):
+            continue
+        if 1000 <= uid < 60000 and len(f[0]) >= 3 and f[0] not in ('user', 'guest', 'nobody'):
+            _names.append((re.compile(r'\b%s\b' % re.escape(f[0])), '<user>'))
+    # "Hardware Spoof" is on: the kernel has written the real names into its messages before that. (Only root can read this file, and the messages)
+    try:
+        d = json.loads(rd('/run/privos/spoof-real.json') or '{}')
+        for n in [d.get('cpu', {}).get('name', '')] + [d.get('board', {}).get(k, '') for k in ('product_name', 'board_name', 'bios_version', 'sys_vendor', 'board_vendor')]:
+            if len(n) > 3:
+                _names.append((re.compile(re.escape(n)), '<real hardware>'))
+    except (ValueError, AttributeError):
+        pass
+    _names.append((None, None))
+    return _names
+
+
+def spoofed():
+    """is "Hardware Spoof" in force? (the desktop user and root can see it)"""
+    try:
+        return json.loads(rd('/run/privos/spoof.json') or '{}').get('on') is True
+    except (ValueError, AttributeError):
+        return False
+
+
+def scrub(text):
+    for rx, rep in SECRETS:
+        text = rx.sub(rep, text)
+    for rx, rep in private_names():
+        if rx is not None:
+            text = rx.sub(rep, text)
+    return text
+
+
+# ------------------------------------------------------------------------------------------------ names of vendors and devices
+class IDs:
+    """pci.ids and usb.ids (package hwdata): vendors, devices and the class names."""
+
+    def __init__(self, kind):
+        self.vendors, self.devices, self.classes = {}, {}, {}
+        for d in ('/usr/share/hwdata', '/usr/share/misc', '/usr/share'):
+            path = P('%s/%s.ids' % (d, kind))
+            if os.path.exists(path):
+                try:
+                    self.parse(open(path, encoding='utf-8', errors='replace'))
+                except OSError:
+                    pass
+                break
+
+    def parse(self, f):
+        vendor = cls = None
+        mode = 'v'
+        for line in f:
+            if not line.strip() or line.startswith('#'):
+                continue
+            if line[0] == '\t':
+                body = line.strip()
+                if mode == 'v' and vendor is not None and line[1] != '\t':
+                    k, _, name = body.partition('  ')
+                    self.devices[(vendor, k)] = name
+                elif mode == 'c' and cls is not None and line[1] != '\t':
+                    k, _, name = body.partition('  ')
+                    self.classes[(cls, k)] = name
+                continue
+            if line.startswith('C '):
+                mode = 'c'
+                cls, _, name = line[2:].strip().partition('  ')
+                self.classes[(cls, None)] = name
+            elif re.match(r'[0-9a-f]{4}  ', line):
+                mode = 'v'
+                vendor, _, name = line.strip().partition('  ')
+                self.vendors[vendor] = name
+            else:
+                mode = None
+
+    def vendor(self, v):
+        return self.vendors.get(hx(v), '')
+
+    def device(self, v, d):
+        return self.devices.get((hx(v), hx(d)), '')
+
+    def cls(self, base, sub=None):
+        k = '%02x' % base
+        if sub is not None and (k, '%02x' % sub) in self.classes:
+            return self.classes[(k, '%02x' % sub)]
+        return self.classes.get((k, None), '')
+
+
+def short(name, n=64):
+    name = re.sub(r'\s+', ' ', name).strip()
+    return name if len(name) <= n else name[:n - 1].rstrip() + '...'
+
+
+def vendor_short(name):
+    """"Advanced Micro Devices, Inc. [AMD/ATI]" -> "AMD/ATI"; "Intel Corporation" stays; ", Inc." and the like are dropped."""
+    m = re.search(r'\[([^\]]+)\]\s*$', name)
+    if m:
+        return m.group(1)
+    name = re.split(r' \(| - ', name)[0]
+    return re.sub(r',?\s+(Inc\.?|Corporation|Corp\.?|Co\.?,? Ltd\.?|Ltd\.?|GmbH|Limited)$', '', name.strip())
+
+
+def devname(ids, v, d, n=90):
+    """"Vendor Device" for display; the id pair when the database does not know it."""
+    vn, dn = ids.vendor(v), ids.device(v, d)
+    if vn and dn:
+        return short('%s %s' % (vendor_short(vn), dn), n)
+    if vn:
+        return short('%s device %s' % (vendor_short(vn), hx(d)), n)
+    return 'unknown device'
+
+
+# ------------------------------------------------------------------------------------------------ the collectors
+PCI_PROBLEM_CLASSES = {0x01: 'storage controller', 0x02: 'network adapter', 0x03: 'graphics adapter', 0x0d: 'wireless adapter'}
+PCI_PROBLEM_SUB = {(0x04, 0x01): 'audio device', (0x04, 0x03): 'audio device', (0x0c, 0x03): 'USB controller', (0x0c, 0x00): 'FireWire controller'}
+
+
+def collect_system():
+    g = lambda n: rd('/sys/class/dmi/id/' + n)
+    junk = ('to be filled by o.e.m.', 'default string', 'system product name', 'system manufacturer', 'not specified', 'none', 'o.e.m.',
+            'type1productconfigid', 'not applicable', 'n/a')
+    clean = lambda s: '' if s.strip().lower() in junk else s.strip()
+    chassis = {1: 'other', 3: 'desktop', 4: 'desktop', 5: 'desktop', 6: 'desktop', 7: 'desktop', 8: 'laptop', 9: 'laptop', 10: 'laptop',
+               11: 'handheld', 13: 'all-in-one', 14: 'laptop', 15: 'desktop', 16: 'desktop', 17: 'server', 23: 'server', 24: 'desktop',
+               30: 'tablet', 31: 'laptop (convertible)', 32: 'tablet (detachable)', 35: 'mini PC', 36: 'stick PC'}
+    try:
+        ct = chassis.get(int(g('chassis_type')), '')
+    except ValueError:
+        ct = ''
+    efi = exists('/sys/firmware/efi')
+    sb = 'n/a'
+    if efi:
+        raw = rdb('/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c', 16)
+        sb = 'unknown' if len(raw) < 5 else ('on' if raw[-1] == 1 else 'off')
+    osr = {}
+    for line in rd('/etc/os-release').splitlines():
+        k, _, v = line.partition('=')
+        osr[k] = v.strip('"')
+    return {
+        'vendor': clean(g('sys_vendor')), 'product': clean(g('product_name')), 'version': clean(g('product_version')),
+        'board_vendor': clean(g('board_vendor')), 'board': clean(g('board_name')),
+        'bios_vendor': clean(g('bios_vendor')), 'bios_version': clean(g('bios_version')), 'bios_date': clean(g('bios_date')),
+        'chassis': ct,
+        'boot': ('UEFI %s-bit' % (rd('/sys/firmware/efi/fw_platform_size') or '?')) if efi else 'BIOS (legacy)',
+        'secure_boot': sb,
+        'os': osr.get('PRETTY_NAME', ''), 'kernel': rd('/proc/sys/kernel/osrelease') or (os.uname().release if not ROOT else ''),
+        'cmdline': scrub(rd('/proc/cmdline')),
+    }
+
+
+def collect_cpu():
+    blocks = [b for b in rd('/proc/cpuinfo', limit=1 << 22).split('\n\n') if b.strip()]
+    info = []
+    for b in blocks:
+        d = {}
+        for line in b.splitlines():
+            k, _, v = line.partition(':')
+            d[k.strip()] = v.strip()
+        info.append(d)
+    if not info:
+        return {}
+    f = info[0]
+    cores = {(d.get('physical id', '0'), d.get('core id', str(i))) for i, d in enumerate(info)}
+    sockets = {d.get('physical id', '0') for d in info}
+    flags = f.get('flags', '').split()
+    vul = {}
+    for n in ls('/sys/devices/system/cpu/vulnerabilities'):
+        vul[n] = rd('/sys/devices/system/cpu/vulnerabilities/' + n)
+    return {
+        'model': re.sub(r'\s+', ' ', f.get('model name', f.get('Hardware', f.get('vendor_id', '')))), 'vendor': f.get('vendor_id', ''),
+        'family_model_stepping': '%s/%s/%s' % (f.get('cpu family', '?'), f.get('model', '?'), f.get('stepping', '?')),
+        'threads': len(info), 'cores': len(cores) if f.get('core id') is not None else len(info), 'sockets': len(sockets),
+        'microcode': f.get('microcode', ''), 'hypervisor': 'hypervisor' in flags,
+        'virtualization': 'vmx' in flags or 'svm' in flags,
+        'vulnerable': sorted(n for n, v in vul.items() if v.startswith('Vulnerable')),
+        'vulnerabilities_checked': len(vul),
+    }
+
+
+def collect_memory():
+    out = {}
+    for line in rd('/proc/meminfo').splitlines():
+        k, _, v = line.partition(':')
+        if k in ('MemTotal', 'SwapTotal'):
+            try:
+                out[k] = int(v.split()[0]) * 1024
+            except (ValueError, IndexError):
+                pass
+    return {'ram': out.get('MemTotal', 0), 'swap': out.get('SwapTotal', 0)}
+
+
+def collect_pci(ids):
+    out = []
+    for slot in ls('/sys/bus/pci/devices'):
+        base = '/sys/bus/pci/devices/' + slot
+        v, d, c = hexid(base + '/vendor'), hexid(base + '/device'), hexid(base + '/class')
+        if v is None:
+            continue
+        c = c or 0
+        out.append({
+            'slot': slot[5:] if slot.startswith('0000:') else slot, 'vendor': v, 'device': d, 'class': c >> 16, 'subclass': (c >> 8) & 255,
+            'driver': link(base + '/driver'), 'name': devname(ids, v, d), 'kind': ids.cls(c >> 16, (c >> 8) & 255) or 'device',
+            'ids': '%s:%s' % (hx(v), hx(d)),
+        })
+    return out
+
+
+def parse_edid(raw):
+    """(vendor id, product code, name) of a monitor: only what identifies the model, never the serial number."""
+    if len(raw) < 128 or raw[:8] != b'\x00\xff\xff\xff\xff\xff\xff\x00':
+        return None
+    m = (raw[8] << 8) | raw[9]
+    vendor = ''.join(chr(((m >> s) & 31) + 64) for s in (10, 5, 0))
+    product = raw[10] | (raw[11] << 8)
+    name = ''
+    for off in (54, 72, 90, 108):
+        blk = raw[off:off + 18]
+        if blk[:3] == b'\x00\x00\x00' and blk[3] == 0xFC:
+            name = blk[5:18].split(b'\n')[0].decode('ascii', 'replace').strip()
+    return vendor, product, name
+
+
+def collect_graphics(ids, pci):
+    cards = []
+    for card in ls('/sys/class/drm'):
+        if not re.fullmatch(r'card\d+', card):
+            continue
+        base = '/sys/class/drm/' + card
+        drv = link(base + '/device/driver')
+        v, d = hexid(base + '/device/vendor'), hexid(base + '/device/device')
+        c = {'card': card, 'driver': drv, 'basic': drv in ('simpledrm', 'simple-framebuffer', 'simplefb', 'efifb', 'vesafb', 'ofdrm'),
+             'name': devname(ids, v, d) if v is not None else '', 'ids': '%s:%s' % (hx(v), hx(d)) if v is not None else '', 'outputs': []}
+        for con in ls('/sys/class/drm'):
+            if not con.startswith(card + '-'):
+                continue
+            cb = '/sys/class/drm/' + con
+            st = rd(cb + '/status')
+            o = {'name': con[len(card) + 1:], 'status': st}
+            if st == 'connected':
+                modes = rd(cb + '/modes').splitlines()
+                o['mode'] = modes[0] if modes else ''
+                e = parse_edid(rdb(cb + '/edid', 4096))
+                if e:
+                    o['monitor'] = ('%s %s' % (e[0], e[2])).strip() if e[2] else '%s %04x' % (e[0], e[1])
+            c['outputs'].append(o)
+        cards.append(c)
+    fb = rd('/sys/class/graphics/fb0/name')
+    mesa = sorted({os.path.basename(p)[:-7] for p in glob.glob(P('/usr/lib/dri/*_dri.so')) + glob.glob(P('/usr/lib64/dri/*_dri.so'))})
+    vk = sorted(os.path.basename(p)[:-5] for p in glob.glob(P('/usr/share/vulkan/icd.d/*.json')))
+    gpus = [p for p in pci if p['class'] == 3]
+    return {'cards': cards, 'fb': fb, 'mesa': mesa, 'vulkan': vk, 'gpus': gpus}
+
+
+def collect_network(ids, full):
+    nics = []
+    for n in ls('/sys/class/net'):
+        if n == 'lo':
+            continue
+        base = '/sys/class/net/' + n
+        wireless = exists(base + '/wireless') or exists(base + '/phy80211')
+        physical = exists(base + '/device')
+        if not physical and not full:
+            continue
+        typ = rd(base + '/type')
+        kind = 'Wi-Fi' if wireless else 'Ethernet' if typ == '1' and physical else 'WWAN' if n.startswith('ww') else 'virtual'
+        dev = base + '/device'
+        v, d = hexid(dev + '/vendor'), hexid(dev + '/device')
+        name = devname(ids, v, d) if v is not None else ''
+        if v is None and physical:                                              # USB: the ids sit on the device two levels up
+            for up in ('/..', '/../..'):
+                uv, up_ = hexid(dev + up + '/idVendor'), hexid(dev + up + '/idProduct')
+                if uv is not None:
+                    v, d = uv, up_
+                    name = devname(USB, uv, up_) if USB.vendor(uv) else rd(dev + up + '/product')
+                    break
+        nics.append({'name': n, 'kind': kind, 'driver': link(dev + '/driver'), 'state': rd(base + '/operstate'),
+                     'device': name, 'ids': '%s:%s' % (hx(v), hx(d)) if v is not None else ''})
+    radios = []
+    for r in ls('/sys/class/rfkill'):
+        b = '/sys/class/rfkill/' + r
+        radios.append({'type': rd(b + '/type'), 'name': rd(b + '/name'), 'soft': rd(b + '/soft') == '1', 'hard': rd(b + '/hard') == '1'})
+    return {'adapters': nics, 'rfkill': radios}
+
+
+def collect_audio():
+    cards = []
+    for line in rd('/proc/asound/cards').splitlines():
+        m = re.match(r'\s*(\d+)\s+\[(\S+)\s*\]:\s*(\S+)\s+-\s+(.+)$', line)
+        if not m:
+            continue
+        n = m.group(1)
+        codec = ''
+        for c in sorted(glob.glob(P('/proc/asound/card%s/codec#*' % n))):
+            try:
+                first = open(c, errors='replace').readline().strip()
+            except OSError:
+                continue
+            if first.startswith('Codec:'):
+                codec = first[6:].strip()
+                break
+        cards.append({'card': int(n), 'id': m.group(2), 'driver': m.group(3), 'name': m.group(4).strip(), 'codec': codec})
+    return cards
+
+
+def collect_storage():
+    disks = []
+    for n in ls('/sys/block'):
+        if re.match(r'(loop|ram|zram|dm-|md|nbd|fd|sr)\d', n):
+            continue
+        base = '/sys/block/' + n
+        try:
+            size = int(rd(base + '/size')) * 512
+        except ValueError:
+            continue
+        if size == 0:
+            continue
+        path = real(base)
+        bus = ('NVMe' if '/nvme' in path else 'USB' if '/usb' in path else 'virtio' if '/virtio' in path else 'MMC/SD' if '/mmc' in path
+               else 'SATA/ATA' if '/ata' in path else 'SCSI' if '/host' in path else '')
+        model = re.sub(r'\s+', ' ', ' '.join(x for x in (rd(base + '/device/vendor'), rd(base + '/device/model')) if x))
+        disks.append({'name': n, 'model': model, 'size': size, 'bus': bus, 'ssd': rd(base + '/queue/rotational') == '0',
+                      'removable': rd(base + '/removable') == '1'})
+    return disks
+
+
+def collect_input():
+    out = []
+    block = {}
+    for line in rd('/proc/bus/input/devices', limit=1 << 18).splitlines() + ['']:
+        if not line.strip():
+            if block.get('N') and block.get('bus') not in ('0005', '0006'):       # not Bluetooth (names of paired devices), not virtual
+                out.append(block['N'])
+            block = {}
+            continue
+        if line.startswith('I:'):
+            m = re.search(r'Bus=(\w+)', line)
+            block['bus'] = m.group(1) if m else ''
+        elif line.startswith('N:'):
+            m = re.search(r'Name="(.*)"', line)
+            block['N'] = m.group(1) if m else ''
+    seen, uniq = set(), []
+    for n in out:
+        if n not in seen and not re.search(r'(?i)speaker|hdmi|dp,|headphone|front |rear |line |mic|video bus|power button|sleep button|lid switch|pc speaker', n):
+            seen.add(n)
+            uniq.append(n)
+    return uniq[:12]
+
+
+def collect_usb(ids, full):
+    devs = []
+    for n in ls('/sys/bus/usb/devices'):
+        base = '/sys/bus/usb/devices/' + n
+        v, d = hexid(base + '/idVendor'), hexid(base + '/idProduct')
+        if v is None or ':' in n:
+            continue
+        cls = rd(base + '/bDeviceClass')
+        if n.startswith('usb') or (v == 0x1d6b and cls == '09'):                       # root hubs
+            continue
+        drivers = set()
+        for i in ls(base):
+            if i.startswith(n + ':'):
+                dr = link('%s/%s/driver' % (base, i))
+                drivers.add(dr or '-')
+        name = ids.device(v, d) and ('%s %s' % (vendor_short(ids.vendor(v)), ids.device(v, d))) or rd(base + '/product') or 'unknown device'
+        devs.append({'bus': n, 'ids': '%s:%s' % (hx(v), hx(d)), 'name': short(name, 90), 'class': cls,
+                     'drivers': sorted(drivers - {'-'}), 'unbound': bool(drivers) and drivers == {'-'} or not drivers})
+    return devs
+
+
+def collect_power():
+    kinds = {}
+    for n in ls('/sys/class/power_supply'):
+        if rd('/sys/class/power_supply/%s/scope' % n) == 'Device':              # a wireless mouse, a headset
+            continue
+        t = rd('/sys/class/power_supply/%s/type' % n)
+        kinds[t] = kinds.get(t, 0) + 1
+    return {'battery': kinds.get('Battery', 0) > 0, 'ac': kinds.get('Mains', 0) > 0}
+
+
+TAINT = 'PFSRMBUDAWCIOELKXT'
+
+
+def collect_kernel(dmesg_file):
+    taint = 0
+    try:
+        taint = int(rd('/proc/sys/kernel/tainted') or 0)
+    except ValueError:
+        pass
+    flags = ''.join(TAINT[i] for i in range(len(TAINT)) if taint >> i & 1)
+    modules = sorted(l.split()[0] for l in rd('/proc/modules', limit=1 << 20).splitlines() if l.strip())
+    return {'taint': flags, 'modules': modules}
+
+
+FW_FILE = re.compile(r'([\w./+@-]+\.(?:bin|fw|ucode|sfi|elf|mbn|b\d\d|dfu|hex|nvm|ddc|wmfw|ldr|cis|clm_blob|txt|zst|xz))\b')
+PRIVATE_LINE = re.compile(r'(?i)\b(product|manufacturer|serialnumber|input:|hid-generic|hid-multitouch|ssid|bssid|hostname|iPhone|Android)\b|: Name=')
+FW_BAD = re.compile(r'(?i)(fail|not found|error|unable|missing|can.?t|cannot|no such file)')
+
+
+def read_kernel_log(dmesg_file):
+    """-> (text or None, why not). The kernel messages need root when kernel.dmesg_restrict is set."""
+    if dmesg_file:
+        try:
+            return open(dmesg_file, errors='replace').read(), ''
+        except OSError as e:
+            return None, str(e)
+    try:
+        r = subprocess.run(['dmesg'], capture_output=True, text=True, timeout=10, errors='replace')
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, str(e)
+    if r.returncode != 0:
+        return None, 'run as root to include the kernel messages' if 'ermitted' in r.stderr or 'ermission' in r.stderr else r.stderr.strip()[:100]
+    return r.stdout, ''
+
+
+def snapshot_log():
+    """The kernel part of the boot-time snapshot (made as root by privos-hwinfo.service), or None."""
+    try:
+        d = json.loads(rd('/run/privos/hwinfo.json', limit=1 << 22))
+        lg = d['log']
+    except (ValueError, KeyError, TypeError):
+        return None
+    if lg.get('unavailable'):
+        return None
+    lg['from'] = d.get('created', '')
+    return lg
+
+
+def analyse_log(text):
+    """Firmware that was not found, errors and warnings of the kernel (scrubbed, no duplicates)."""
+    fw, fwlines, errs, seen = [], [], [], set()
+    counts = {'oops': 0, 'warn': 0}
+    for raw in text.splitlines():
+        line = re.sub(r'^\[\s*\d+\.\d+\]\s*', '', raw).strip()
+        if not line:
+            continue
+        low = line.lower()
+        if PRIVATE_LINE.search(line):
+            continue
+        if 'firmware' in low and FW_BAD.search(line):
+            m = FW_FILE.search(line)
+            who = re.match(r'([\w.-]+)(?: ([0-9a-f:.]+))?:', line)
+            if m:
+                key = (who.group(1) if who else '', m.group(1))
+                if key not in seen:
+                    seen.add(key)
+                    fw.append({'driver': key[0], 'file': m.group(1)})
+            else:
+                s = scrub(line)[:160]
+                if s not in fwlines and len(fwlines) < 10:
+                    fwlines.append(s)
+        elif re.search(r'\bBUG:|Oops:|kernel panic|Call Trace:', line):
+            counts['oops'] += 1
+            if len(errs) < 30 and scrub(line)[:160] not in errs:
+                errs.append(scrub(line)[:160])
+        elif re.search(r'\bWARNING:', line):
+            counts['warn'] += 1
+        elif re.search(r'(?i)\b(acpi (bios )?error|failed to|unable to|error -?\d|timed out|timeout|not supported|no such device|probe of \S+ failed)', line):
+            key = re.sub(r'[0-9a-fx]+', '#', low)[:90]
+            if key not in seen:
+                seen.add(key)
+                if len(errs) < 30:
+                    errs.append(scrub(line)[:160])
+    return {'firmware_missing': fw[:40], 'firmware_messages': fwlines, 'errors': errs, 'counts': counts}
+
+
+def failed_units():
+    if ROOT or not os.path.isdir('/run/systemd/system'):
+        return None
+    try:
+        r = subprocess.run(['systemctl', '--failed', '--plain', '--no-legend', '--no-pager'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [l.split()[0].lstrip('*●') or l.split()[1] for l in r.stdout.splitlines() if l.strip()]
+
+
+# ------------------------------------------------------------------------------------------------ the whole report
+USB = None
+
+
+def collect(full=False, dmesg_file=None, want_log=True):
+    global USB
+    pci_ids, USB = IDs('pci'), IDs('usb')
+    r = {'tool': 'privos-hwinfo', 'format': VERSION, 'created': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}
+    r['system'] = collect_system()
+    r['cpu'] = collect_cpu()
+    r['memory'] = collect_memory()
+    pci = collect_pci(pci_ids)
+    r['pci'] = pci
+    r['graphics'] = collect_graphics(pci_ids, pci)
+    r['network'] = collect_network(pci_ids, full)
+    r['audio'] = collect_audio()
+    r['storage'] = collect_storage()
+    r['input'] = collect_input()
+    r['usb'] = collect_usb(USB, full)
+    r['power'] = collect_power()
+    r['kernel'] = collect_kernel(dmesg_file)
+    if want_log:
+        text, why = read_kernel_log(dmesg_file)
+        r['log'] = analyse_log(text) if text is not None else (snapshot_log() or {'unavailable': why})
+    else:
+        r['log'] = {'unavailable': 'skipped'}
+    r['failed_units'] = failed_units()
+    r['problems'], r['hints'] = judge(r)
+    return r
+
+
+def judge(r):
+    """What looks wrong, and what to try."""
+    problems, hints = [], []
+    pci = r['pci']
+    for p in pci:
+        what = PCI_PROBLEM_CLASSES.get(p['class']) or PCI_PROBLEM_SUB.get((p['class'], p['subclass']))
+        if what and not p['driver']:
+            if p['class'] == 3 and r['graphics']['cards'] and not all(c['basic'] for c in r['graphics']['cards']):
+                continue                                                    # another graphics driver is running; this adapter may be unused
+            problems.append('No driver for %s: %s [%s] at %s. The kernel has no driver for it, the module is missing or it did not start.'
+                            % (what, p['name'], p['ids'], p['slot']))
+        if p['class'] == 1 and p['subclass'] == 4:
+            hints.append('A RAID controller is present (%s). Intel "RST/VMD" modes hide NVMe drives from Linux: if no disk shows up, '
+                         'switch the storage mode to AHCI in the firmware setup.' % p['name'])
+    g = r['graphics']
+    if g['gpus'] and (not g['cards'] or all(c['basic'] for c in g['cards'])):
+        names = ', '.join(sorted({x['name'] for x in g['gpus']}))
+        problems.append('No GPU driver is active (%s): the screen runs on a basic framebuffer, 3D and video decoding are in software.' % names)
+        if any(x['vendor'] == 0x10de for x in g['gpus']):
+            hints.append('NVIDIA graphics need the NVIDIA kernel module or "nouveau"; check "privos-hwinfo" with --full for the modules that did load.')
+    n = r['network']
+    if not n['adapters']:
+        problems.append('No network adapter was found (neither Ethernet nor Wi-Fi). An adapter without driver or firmware is listed above under "No driver".')
+    for rf in n['rfkill']:
+        if rf['hard']:
+            problems.append('The %s radio "%s" is blocked by a hardware switch or a function key.' % (rf['type'], rf['name']))
+    if not r['audio'] and any((p['class'], p['subclass']) in ((4, 1), (4, 3)) for p in pci):
+        problems.append('Sound hardware was found but there is no sound card: a driver or firmware (Intel SOF) is missing.')
+    if r['system']['secure_boot'] == 'on':
+        hints.append('Secure Boot is on. This PrivOS release is not signed for it; turn Secure Boot off in the firmware setup if it does not start.')
+    log = r['log']
+    for f in log.get('firmware_missing', []):
+        problems.append('Firmware file not found: %s%s' % (f['file'], ' (driver %s)' % f['driver'] if f['driver'] else ''))
+    if log.get('counts', {}).get('oops'):
+        problems.append('The kernel reported %d error(s) of the BUG/Oops kind.' % log['counts']['oops'])
+    if r['failed_units']:
+        problems.append('Failed system services: %s' % ', '.join(r['failed_units']))
+    if r['kernel']['taint'] and set(r['kernel']['taint']) - set('POE'):
+        problems.append('The kernel is "tainted" (%s): something went wrong earlier or a special module is loaded.' % r['kernel']['taint'])
+    return problems, hints
+
+
+# ------------------------------------------------------------------------------------------------ the text
+class Out:
+    def __init__(self):
+        self.lines = []
+
+    def h(self, title):
+        self.lines += ['', title, '-' * len(title)]
+
+    def kv(self, k, v):
+        if v not in ('', None):
+            self.row('%-15s %s' % (k, v), 2)
+
+    def row(self, text, indent=2, cont=None):
+        """One entry, wrapped at MAXLINE columns; the following lines are indented by `cont` (default: 4 more spaces)."""
+        first = ' ' * indent
+        more = first + (cont if cont is not None else '    ')
+        prefix, line = first, ''
+        for w in text.split(' '):
+            if line and len(prefix) + len(line) + 1 + len(w) > MAXLINE:
+                self.lines.append((prefix + line).rstrip())
+                prefix, line = more, w
+            else:
+                line = (line + ' ' + w) if line else w
+        self.lines.append((prefix + line).rstrip())
+
+
+def render(r, full=False):
+    o = Out()
+    s = r['system']
+    o.lines += ['PrivOS hardware report', '=' * 22]
+    o.row('Made by privos-hwinfo %d on %s. It contains no serial numbers, no MAC or IP addresses, no host or user names.' % (r['format'], r['created']), 0, '')
+    o.h('Problems and hints')
+    if r['problems'] or r['hints']:
+        for p in r['problems']:
+            o.row('! ' + p, 2, '  ')
+        for h in r['hints']:
+            o.row('- ' + h, 2, '  ')
+    else:
+        o.row('Nothing found that looks wrong.')
+    if r['log'].get('unavailable'):
+        o.row('(Kernel messages are not part of this report: %s.)' % r['log']['unavailable'])
+    elif r['log'].get('from'):
+        o.row('(The kernel messages are from the snapshot made at boot, %s.)' % r['log']['from'])
+
+    o.h('System')
+    model = ' '.join(x for x in (s['vendor'], s['product']) if x)
+    if s['version'] and s['version'] not in model:
+        model += ' ' + s['version']
+    o.kv('Model', model or '-')
+    o.kv('Board', ' '.join(x for x in (s['board_vendor'], s['board']) if x))
+    o.kv('Type', ' '.join(x for x in (s['chassis'], '(a virtual machine)' if r['cpu'].get('hypervisor') else '') if x))
+    o.kv('Firmware', ' '.join(x for x in (s['bios_vendor'], s['bios_version'], s['bios_date']) if x))
+    o.kv('Boot mode', s['boot'] + (', Secure Boot %s' % s['secure_boot'] if s['secure_boot'] != 'n/a' else ''))
+    o.kv('System', s['os'])
+    o.kv('Kernel', s['kernel'])
+    o.kv('Kernel options', s['cmdline'])
+    c = r['cpu']
+    o.h('Processor and memory')
+    if c:
+        o.kv('CPU', c['model'])
+        o.kv('Cores', '%d cores, %d threads%s' % (c['cores'], c['threads'], ', %d sockets' % c['sockets'] if c['sockets'] > 1 else ''))
+        o.kv('Microcode', c['microcode'] or 'not reported')
+        o.kv('Virtualization', 'yes' if c['virtualization'] else 'no (or turned off in the firmware setup)')
+        if c['vulnerabilities_checked']:
+            o.kv('Weaknesses', 'none open' if not c['vulnerable'] else 'not mitigated: ' + ', '.join(c['vulnerable']))
+    m = r['memory']
+    o.kv('Memory', gib(m['ram']) + (', swap/zram %s' % gib(m['swap']) if m['swap'] else ''))
+
+    g = r['graphics']
+    o.h('Graphics and screens')
+    for p in g['gpus']:
+        o.row('%s  [%s]  %s' % (p['name'], p['ids'], 'driver: %s' % p['driver'] if p['driver'] else 'NO DRIVER'))
+    for card in g['cards']:
+        label = '%s  driver %s%s' % (card['card'], card['driver'] or '-', '  (basic framebuffer)' if card['basic'] else '')
+        o.row(label)
+        for out in card['outputs']:
+            if out['status'] == 'connected' or full:
+                o.row('%s: %s %s %s' % (out['name'], out['status'], out.get('mode', ''), out.get('monitor', '')), 6)
+    if not g['cards'] and not g['gpus']:
+        o.row('No graphics device found.')
+    o.kv('Mesa drivers', ', '.join(g['mesa']) or 'none found')
+    o.kv('Vulkan', ', '.join(g['vulkan']) or 'none')
+    n = r['network']
+    o.h('Network')
+    for a in n['adapters']:
+        o.row('%-9s %-8s driver %-12s %-8s %s  [%s]' % (a['name'], a['kind'], a['driver'] or '-', a['state'] or '?', a['device'] or '-', a['ids'] or '-'))
+    if not n['adapters']:
+        o.row('No physical network adapter.')
+    for rf in n['rfkill']:
+        o.row('radio %s "%s": %s' % (rf['type'], rf['name'], 'BLOCKED (hardware)' if rf['hard'] else 'switched off (software)' if rf['soft'] else 'on'))
+    o.h('Audio')
+    for a in r['audio']:
+        o.row('card %d  %s%s  (%s)' % (a['card'], a['name'], ', codec ' + a['codec'] if a['codec'] else '', a['driver']))
+    if not r['audio']:
+        o.row('No sound card.')
+    o.h('Storage')
+    for d in r['storage']:
+        o.row('%-10s %-26s %10s  %s%s' % (d['name'], d['model'][:26] or '-', gib(d['size']), d['bus'] or '?',
+                                           ', SSD' if d['ssd'] else '', ) + (', removable' if d['removable'] else ''))
+    if not r['storage']:
+        o.row('No disk found.')
+    o.h('Input and power')
+    o.kv('Input', '; '.join(r['input']) or 'none reported')
+    o.kv('Battery', 'yes' if r['power']['battery'] else 'no')
+    o.h('USB devices (%d)' % len(r['usb']))
+    for u in r['usb'][: (None if full else 12)]:
+        o.row('%s  %s  %s  %s' % (u['ids'], u['name'], '[%s]' % ', '.join(u['drivers']) if u['drivers'] else '', 'NO DRIVER' if u['unbound'] and u['class'] != '09' else ''))
+    if not full and len(r['usb']) > 12:
+        o.row('... %d more (--full lists all)' % (len(r['usb']) - 12))
+    o.h('PCI devices (%d%s)' % (len(r['pci']), '' if full else ', bridges and chipset parts left out: --full'))
+    for p in r['pci']:
+        if full or p['class'] in (0, 1, 2, 3, 4, 7, 9, 0x0c, 0x0d, 0x0f):
+            o.row('%-8s %-30s %-9s %s  [%s]' % (p['slot'], p['kind'], p['driver'] or 'NO DRIVER' if p['class'] in (1, 2, 3, 4, 0x0c, 0x0d) else p['driver'] or '-', p['name'], p['ids']))
+    o.h('Kernel messages')
+    lg = r['log']
+    if lg.get('unavailable'):
+        o.row('Not included: %s.' % lg['unavailable'])
+    else:
+        o.row('%d warning(s), %d error(s) of the BUG/Oops kind.' % (lg['counts']['warn'], lg['counts']['oops']))
+        for f in lg['firmware_missing']:
+            o.row('firmware not found: %s%s' % (f['file'], ' (%s)' % f['driver'] if f['driver'] else ''))
+        for l in lg['firmware_messages']:
+            o.row('firmware: ' + l, 2, '    ')
+        for l in lg['errors']:
+            o.row('> ' + l, 2, '  ')
+    if full:
+        o.h('Loaded kernel modules (%d)' % len(r['kernel']['modules']))
+        o.row(' '.join(r['kernel']['modules']) or '-')
+    return '\n'.join(o.lines) + '\n'
+
+
+def main(argv):
+    global ROOT
+    ap = argparse.ArgumentParser(prog='privos-hwinfo', description='Report the hardware of this computer and what PrivOS makes of it.')
+    ap.add_argument('-o', '--output', help='write the report to this file')
+    ap.add_argument('--json', action='store_true', help='machine readable')
+    ap.add_argument('--full', action='store_true', help='every device, virtual network cards, modules')
+    ap.add_argument('--no-kernel-log', action='store_true', help='leave the kernel messages out')
+    ap.add_argument('--snapshot', action='store_true', help=argparse.SUPPRESS)      # privos-hwinfo.service: /run/privos/hwinfo.{txt,json}
+    ap.add_argument('--root', default='', help=argparse.SUPPRESS)
+    ap.add_argument('--dmesg', default=None, help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    ROOT = a.root.rstrip('/')
+    r = collect(a.full, a.dmesg, not a.no_kernel_log)
+    if spoofed() and not a.snapshot:                           # (the snapshot is for everybody to read)
+        r['hints'].insert(0, 'Hardware Spoof is on: the processor, the memory, the mainboard and the BIOS in this report may not be the real ones.')
+    if a.snapshot:
+        os.umask(0o022)
+        os.makedirs(P('/run/privos'), exist_ok=True)
+        for name, data in (('hwinfo.txt', render(r)), ('hwinfo.json', json.dumps(r, ensure_ascii=False))):
+            with open(P('/run/privos/' + name), 'w', encoding='utf-8') as f:
+                f.write(data)
+        return 0
+    text = json.dumps(r, indent=1, ensure_ascii=False) + '\n' if a.json else render(r, a.full)
+    if a.output:
+        try:
+            with open(a.output, 'w', encoding='utf-8') as f:
+                f.write(text)
+        except OSError as e:
+            print('privos-hwinfo: cannot write %s: %s' % (a.output, e), file=sys.stderr)
+            return 1
+        print('Saved to %s. Read it before you share it.' % a.output)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

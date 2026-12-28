@@ -1,0 +1,4 @@
+# The folders that programs offer in their file windows, and what an app from "PrivOS Apps" gets when it may use "Downloads".
+# $HOME/ alone means: there is no such folder. Change it as you like; PrivOS makes the folder for downloads when the desktop starts.
+XDG_DESKTOP_DIR="$HOME/"
+XDG_DOWNLOAD_DIR="$HOME/Downloads"

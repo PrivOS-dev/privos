@@ -1,0 +1,12 @@
+#!/bin/bash
+# Expat-2.8.3
+# PKG: Expat-2.8.3
+./configure --prefix=/usr    \
+            --disable-static \
+            --docdir=/usr/share/doc/expat-2.8.3
+
+make
+
+make install
+
+install -v -m644 doc/*.{html,css} /usr/share/doc/expat-2.8.3

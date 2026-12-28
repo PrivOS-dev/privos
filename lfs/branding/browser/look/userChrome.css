@@ -1,0 +1,3 @@
+/* PrivOS: the look of the browser's own windows. chrome/userChrome.css in the profile fetches this file (see /usr/bin/zen).
+   Off in about:config with privos.look = false, and while the browser is light, as the look is a dark one: then it is as Zen made it. */
+@import url("window.css") -moz-pref("privos.look") and ((-moz-pref("zen.view.window.scheme", 0)) or ((-moz-pref("zen.view.window.scheme", 2)) and (-moz-system-dark-theme)));

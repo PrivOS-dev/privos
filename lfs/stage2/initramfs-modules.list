@@ -1,0 +1,23 @@
+# Kernel modules that go into the initramfs: regular expressions, matched against the module path below
+# /usr/lib/modules/<version>/ ; their dependencies come along automatically. Everything a PC needs to reach its disk
+# (NVMe, AHCI/SATA, USB storage, SD/eMMC, VirtIO, ext4, dm-crypt, vfat) is built into the kernel; these are the rest.
+^kernel/drivers/ata/
+^kernel/drivers/scsi/
+^kernel/drivers/message/fusion/
+^kernel/drivers/block/
+^kernel/drivers/nvme/
+^kernel/drivers/mmc/
+^kernel/drivers/usb/storage/
+^kernel/drivers/virtio/
+^kernel/drivers/hv/
+^kernel/drivers/md/
+^kernel/drivers/firewire/
+^kernel/drivers/nvdimm/
+^kernel/fs/(ext4|jbd2|mbcache|fat|nls|isofs|udf|squashfs|overlayfs)/
+^kernel/fs/(mbcache|squashfs|overlayfs)\.
+# a keyboard with a driver of its own (wireless receivers, gaming keyboards, Surface laptops): the passphrase of an encrypted disk has to be typed before
+# there is another place for its driver
+^kernel/drivers/hid/
+^kernel/drivers/platform/surface/
+^kernel/drivers/tty/serial/8250/8250_dw
+^kernel/crypto/(xts|cbc|ecb|essiv|sha256|sha512|aes|serpent|twofish|wp512|lrw|adiantum|chacha20|xchacha|poly1305|blake2b|algif_|af_alg)

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Vault
+Name[de]=Tresor
+GenericName=Passwords, 2FA codes, notes
+GenericName[de]=Passwörter, 2FA-Codes, Notizen
+Comment=Passwords, 2FA codes and notes in your encrypted vault
+Comment[de]=Passwörter, 2FA-Codes und Notizen in deinem verschlüsselten Tresor
+Exec=privos-shell vault logins
+Icon=privos-vault
+Terminal=false
+Categories=System;Security;
+Keywords=password;passwords;login;2fa;totp;otp;codes;notes;vault;keys;
+Keywords[de]=Passwort;Passwörter;Anmeldung;2FA;Codes;Notizen;Tresor;

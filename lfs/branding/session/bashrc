@@ -1,0 +1,10 @@
+# ~/.bashrc (PrivOS)
+[[ $- != *i* ]] && return
+export PS1='\u@\h:\w\$ '
+alias ls='ls --color=auto'
+alias ll='ls -la'
+alias grep='grep --color=auto'
+# The two-line prompt of terminal windows (the text console keeps the plain one)
+[ -r /usr/lib/privos/prompt ] && . /usr/lib/privos/prompt
+# The system summary (fastfetch + logo) in a new terminal window; the off switch is ~/.config/privos/no-fetch
+[ -r /usr/lib/privos/fetch-hook ] && . /usr/lib/privos/fetch-hook

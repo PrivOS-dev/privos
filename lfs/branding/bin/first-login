@@ -1,0 +1,16 @@
+# PrivOS first start. Sourced by /etc/profile in every login shell.
+# An account whose password is still empty (status "NP") has to set a password right now.
+# This applies to root and to the normal user alike. Everything is in English from the first boot;
+# German can be chosen afterwards (privos-lang de).
+privos_first_login() {
+  [ -t 0 ] || return 0                       # interactive terminals only
+  local user
+  . /usr/lib/privos/i18n.sh
+  user=$(id -un)
+  echo
+  echo "== PrivOS first start =="
+  _fe 'Please set a password for $user:'
+  passwd
+}
+if [ "$(passwd -S 2>/dev/null | awk '{print $2}')" = NP ]; then privos_first_login; fi
+unset -f privos_first_login

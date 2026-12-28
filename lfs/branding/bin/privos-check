@@ -1,0 +1,96 @@
+#!/bin/bash
+# privos-check - quick health and hardening report (run as root for the complete report)
+. /usr/lib/privos/i18n.sh
+
+if [ -t 1 ]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' N=$'\e[0m'; else G= Y= R= B= N=; fi
+bad=0; warn=0
+ok()   { printf '  %sok%s    %s\n' "$G" "$N" "$1"; }
+note() { printf '  %s!!%s    %s\n' "$Y" "$N" "$1"; warn=$((warn + 1)); }
+fail() { printf '  %sFAIL%s  %s\n' "$R" "$N" "$1"; bad=$((bad + 1)); }
+section() { printf '\n%s%s%s\n' "$B" "$1" "$N"; }
+sysval() { cat "/proc/sys/${1//.//}" 2>/dev/null || true; }
+root=0; [ "$(id -u)" = 0 ] && root=1
+
+section "$(_ 'Kernel')"
+ok "$(uname -r)"
+lock=$(cat /sys/kernel/security/lockdown 2>/dev/null || true)
+mode=$(printf '%s' "$lock" | sed -n 's/.*\[\(.*\)\].*/\1/p')
+if [ -n "$mode" ] && [ "$mode" != none ]; then ok "$(_f 'kernel lockdown: $mode')"
+else note "$(_ 'kernel lockdown is off')"; fi
+lsm=$(cat /sys/kernel/security/lsm 2>/dev/null || true)
+for m in landlock lockdown yama; do
+  case ",$lsm," in *",$m,"*) ok "$(_f 'security module active: $m')" ;; *) fail "$(_f 'security module missing: $m')" ;; esac
+done
+for kv in kernel.kptr_restrict=2 kernel.dmesg_restrict=1 kernel.yama.ptrace_scope=2 kernel.unprivileged_bpf_disabled=1; do
+  key=${kv%=*}; want=${kv#*=}; val=$(sysval "$key")
+  if [ "$val" = "$want" ]; then ok "$key = $val"
+  else fail "$(_f '$key is $val (expected $want)')"; fi
+done
+cmdline=$(cat /proc/cmdline)
+for p in slab_nomerge init_on_alloc=1 vsyscall=none debugfs=off lockdown=integrity; do
+  case " $cmdline " in *" $p "*) ok "$(_f 'boot parameter: $p')" ;; *) note "$(_f 'boot parameter missing: $p')" ;; esac
+done
+
+section "$(_ 'Network')"
+netmode=$(cat /run/privos/mode 2>/dev/null || echo '?')
+ok "$(_f 'network mode: $netmode')"
+if [ "$(sysval net.ipv6.conf.all.disable_ipv6)" = 1 ] || [ ! -e /proc/sys/net/ipv6 ]; then ok "$(_ 'IPv6 is disabled')"
+else fail "$(_ 'IPv6 is enabled')"; fi
+if [ "$root" = 1 ]; then
+  if nft list ruleset 2>/dev/null | grep -q 'policy drop'; then ok "$(_ 'firewall loaded (default policy: drop)')"
+  else fail "$(_ 'no firewall rules loaded!')"; fi
+else
+  note "$(_ 'firewall: run as root to check it')"
+fi
+vpn=$(sed -n 1p /run/privos/vpn 2>/dev/null || true); vpnname=$(sed -n 2p /run/privos/vpn 2>/dev/null || true)
+if [ "$vpn" = broken ]; then fail "$(_ 'the settings of the VPN are damaged: nothing gets out (Settings > VPN)')"
+elif [ -n "$vpn" ] && [ -e /sys/class/net/vpn0 ]; then ok "$(_f 'VPN in front of Tor: $vpnname')"
+elif [ -n "$vpn" ]; then fail "$(_f 'the VPN $vpnname is on, but its tunnel is missing: nothing gets out')"; fi
+if [ -n "$vpn" ] && [ "$root" = 1 ]; then
+  if nft list chain inet privos output 2>/dev/null | grep -Eq '^[[:space:]]*meta skuid 105 accept'; then fail "$(_ 'the firewall lets Tor past the VPN!')"
+  else ok "$(_ 'the firewall lets nothing out but the VPN')"; fi
+fi
+if [ "$netmode" = gateway ]; then ok "$(_ 'Tor runs on the gateway VM (no local Tor)')"
+elif systemctl is-active --quiet tor; then ok "$(_ 'Tor is running')"
+else fail "$(_ 'Tor is not running')"; fi
+apps=$(awk '$1 !~ /^#/ && / vpn/ && !/ blocked/ {print $1}' /etc/privos/apps.conf 2>/dev/null | tr '\n' ' ')
+if [ -n "$apps" ]; then note "$(_f 'apps that use the VPN instead of Tor: $apps')"; fi
+apps=$(awk '$1 !~ /^#/ && / blocked/ {print $1}' /etc/privos/apps.conf 2>/dev/null | tr '\n' ' ')
+if [ -n "$apps" ]; then note "$(_f 'apps without internet: $apps')"; fi
+open=$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -v -E '^(127\.|\[::1\])' || true)
+if [ -e /run/privos/ssh-ok ] && printf '%s\n' "$open" | grep -q ':22$'; then
+  ok "$(_ 'sshd waits on the ssh0 card only (key login, no password)')"
+  open=$(printf '%s\n' "$open" | grep -v ':22$' || true)
+fi
+if [ -n "$open" ]; then for a in $open; do note "$(_f 'listening on a non-local address: $a')"; done
+else ok "$(_ 'nothing listens outside localhost')"; fi
+
+section "$(_ 'Accounts and files')"
+extra=
+for f in $(find / -xdev -perm -4000 -type f 2>/dev/null); do
+  case "${f##*/}" in su|passwd|unix_chkpwd) ;; *) extra="$extra $f" ;; esac
+done
+if [ -z "$extra" ]; then ok "$(_ 'only the expected setuid programs (su, passwd)')"
+else for f in $extra; do note "$(_f 'unexpected setuid program: $f')"; done; fi
+if [ "$root" = 1 ]; then
+  for acct in $(awk -F: '$2 == "" {print $1}' /etc/shadow); do note "$(_f 'account without a password: $acct (it must set one at its first login)')"; done
+fi
+
+section "$(_ 'Memory')"
+read -r x total used x < <(free -m | sed -n 2p)
+ok "$(_f '$used MB of $total MB in use')"
+if grep -q '^/dev/zram' /proc/swaps 2>/dev/null; then ok "$(_ 'compressed RAM swap (zram) is active')"
+else note "$(_ 'compressed RAM swap (zram) is not active')"; fi
+
+section "$(_ 'Services')"
+failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}')
+if [ -z "$failed" ]; then ok "$(_ 'no failed services')"
+else for u in $failed; do fail "$(_f 'service failed: $u')"; done; fi
+
+echo
+if [ "$bad" = 0 ]; then
+  _fe 'Result: no problems found ($warn note(s)).'
+else
+  _fe 'Result: $bad problem(s), $warn note(s).'
+fi
+[ "$bad" = 0 ]

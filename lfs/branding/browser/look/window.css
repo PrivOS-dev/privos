@@ -1,0 +1,252 @@
+/* PrivOS: Zen's windows, menus and dialogs. Dark frosted glass, thin lines, straight corners, no shadows; the search looks like the
+   launcher of the desktop. */
+@import url("colors.css");
+@-moz-document url-prefix("chrome:") {
+
+/* ---- the names Zen and the window of Firefox use for the same things ---- */
+:root {
+  --zen-border-radius: 0px !important;
+  --zen-native-inner-radius: 0px !important;
+  --zen-branding-dark: var(--privos-black) !important;
+  --zen-branding-paper: var(--privos-light) !important;
+  --zen-colors-border: var(--privos-line) !important;
+  --zen-colors-border-contrast: var(--privos-line) !important;
+  --zen-input-border-color: var(--privos-line) !important;
+  --zen-dialog-background: var(--privos-black) !important;
+  --zen-dialog-border-color: var(--privos-line) !important;
+  --zen-in-content-dialog-background: var(--privos-black) !important;
+  --zen-urlbar-background: var(--privos-black) !important;
+  --zen-browser-content-background: var(--privos-black) !important;
+  --zen-boosts-primary-background: var(--privos-black) !important;
+  --zen-browser-toolbar-developer-background: var(--privos-raised) !important;
+  --zen-developer-tab-outline-color: var(--privos-amber) !important;
+  --zen-compact-mode-toolbar-background: var(--privos-black) !important;
+  --zen-compact-mode-toolbar-acrylic-background: var(--privos-black) !important;
+  --zen-compact-mode-toolbar-outline-color: var(--privos-line) !important;
+  --arrowpanel-background: var(--privos-black) !important;
+  --popup-background-color: var(--privos-black) !important;
+  --dialog-background-color: var(--privos-black) !important;
+  --dialog-border-color: var(--privos-line) !important;
+  --tabpanel-background-color: var(--privos-black) !important;
+  --toolbar-field-background-color: var(--privos-raised) !important;
+  --toolbar-field-focus-background-color: var(--privos-raised) !important;
+  --urlbar-box-background-color-active: var(--privos-line) !important;
+  --urlbarview-action-color: var(--privos-sub) !important;
+  --urlbarview-background-color-selected: var(--privos-line) !important;
+  --toolbarbutton-badge-background-color: var(--privos-red) !important;
+  --toolbarbutton-icon-fill-attention: var(--privos-light) !important;
+  --zen-little-window-open-background: var(--privos-raised) !important;
+  --zen-little-window-open-color: var(--privos-text) !important;
+  --zen-little-window-open-muted-color: var(--privos-sub) !important;
+  --zen-little-window-open-space-color: var(--privos-light) !important;
+  --zen-little-window-open-shortcut-background: var(--privos-line) !important;
+  --zen-little-window-open-shortcut-color: var(--privos-sub) !important;
+
+  --dialog-box-shadow: none !important;
+  --content-area-shadow: none !important;
+  --tab-box-shadow-selected: none !important;
+  --zen-big-shadow: none !important;
+  --zen-dialog-box-shadow: none !important;
+  --zen-toast-shadow: none !important;
+  --zen-urlbar-floating-shadow: none !important;
+  --zen-urlbar-shortcut-shadow: none !important;
+  --zen-essential-tab-selected-shadow: none !important;
+  --zen-sidebar-notification-shadow: none !important;
+  --zen-glance-button-shadow: none !important;
+  --zen-split-active-shadow: none !important;
+}
+menupopup, panel, tooltip {
+  color: var(--privos-text) !important;
+}
+panel::part(content), menupopup::part(content) {
+  box-shadow: none !important;
+}
+#fullscreen-warning, #pointerlock-warning, #statuspanel-label, #zen-little-window-intro, #zen-toast-container .zen-toast {
+  background: var(--privos-black) !important;
+  border: 1px solid var(--privos-edge) !important;
+  box-shadow: none !important;
+  color: var(--privos-text) !important;
+}
+/* Zen writes in white on its main colour, which is light here */
+.zen-big-accent-button.primary {
+  background: var(--privos-light) !important;
+  color: var(--privos-black) !important;
+}
+#urlbar-label-box, #urlbar-search-mode-indicator {
+  --zen-urlbar-pill-color: var(--privos-line) !important;
+  background-color: var(--privos-line) !important;
+  box-shadow: none !important;
+  color: var(--privos-light) !important;
+}
+.zen-swipe-add-space-progress-badge {
+  --background: var(--privos-line) !important;
+}
+#zen-dragover-background, zen-essentials-promo {
+  background: var(--privos-line) !important;
+  border-color: var(--privos-field) !important;
+}
+.zen-glance-overlay .browserContainer {                   /* a page that is looked at quickly lies over another one */
+  background: var(--privos-black) !important;
+  outline: 1px solid var(--privos-edge) !important;
+}
+findbar {
+  background-color: var(--privos-raised) !important;
+  border-top: 1px solid var(--privos-line) !important;
+  position: relative !important;
+  z-index: 1 !important;                                  /* (a page with a bar of its own above it would cover it) */
+}
+.zen-browser-toolbar[developer] {                         /* above pages of this computer (localhost): grey stripes */
+  background: var(--privos-raised) !important;
+  border-bottom-color: var(--privos-line) !important;
+  color: var(--privos-sub) !important;
+}
+#zen-library-side {
+  background: none !important;
+}
+label.editBMPanel_folderRow, label.editBMPanel_nameRow, #editBMPanel_workspaceLabel {
+  min-width: 11ch !important;                             /* (the font of PrivOS is wider than the one this was made for) */
+}
+
+/* ---- the colours of the window, as long as nobody picked one for the Space (Zen says so with zen-should-be-dark-mode): then it is theirs ---- */
+:root:not([zen-should-be-dark-mode]) {
+  --zen-primary-color: var(--privos-light) !important;
+  --zen-theme-shaded-dark: var(--privos-line) !important;
+  --toolbox-textcolor: var(--privos-text) !important;
+  --zen-themed-toolbar-bg-transparent: transparent !important;
+  --zen-toolbar-element-bg: var(--privos-raised) !important;
+  --zen-toolbar-element-bg-hover: var(--privos-hover) !important;
+  --toolbarbutton-background-color-hover: var(--privos-hover) !important;
+  --toolbarbutton-background-color-active: var(--privos-line) !important;
+  --tab-background-color-hover: var(--privos-hover) !important;
+  --tab-background-color-selected: var(--privos-line) !important;
+  --tab-text-color-selected: var(--privos-light) !important;
+}
+:root:not([zen-should-be-dark-mode]) .zen-browser-generic-background {
+  --zen-main-browser-background: var(--privos-glass) !important;
+  --zen-main-browser-background-old: var(--privos-glass) !important;
+  --zen-main-browser-background-toolbar: var(--privos-glass) !important;
+  --zen-main-browser-background-toolbar-old: var(--privos-glass) !important;
+}
+
+.tabbrowser-tab .tab-icon-image:is(:not([src]), :-moz-broken) {      /* a page without an icon: a small square */
+  background: linear-gradient(var(--privos-field), var(--privos-field)) center / 6px 6px no-repeat !important;
+}
+
+/* ---- the address: a dark field with a thin edge; opened, it is the launcher of the desktop ---- */
+#urlbar:not([breakout-extend]) .urlbar-background {
+  outline: 1px solid var(--privos-line) !important;
+  outline-offset: -1px !important;
+}
+:root[inDOMFullscreen="true"] #urlbar:not([breakout-extend]) {
+  opacity: 0 !important;                                  /* (two pixels of the address would stay in the corner of a film) */
+}
+#urlbar[breakout-extend] .urlbar-background {
+  background-color: var(--privos-black) !important;
+  backdrop-filter: none !important;
+  outline: 1px solid var(--privos-edge) !important;
+  outline-offset: -1px !important;
+}
+#urlbar[zen-floating-urlbar="true"] {
+  --zen-urlbar-floating-min-width: min(90%, 680px) !important;
+  --zen-urlbar-width: min(90%, 680px) !important;
+}
+.urlbarView-row:hover {
+  background-color: var(--privos-hover) !important;
+}
+.urlbarView-row[selected] {
+  background-color: var(--privos-line) !important;
+}
+
+/* ---- the page: one line between it and the side bar instead of a frame inside the frame of the window ---- */
+:root:not([inDOMFullscreen="true"], [popup-window]) #zen-tabbox-wrapper {
+  margin: 0 !important;
+}
+:root:not([inDOMFullscreen="true"], [popup-window], [zen-compact-mode="true"], [zen-right-side="true"]) #zen-appcontent-wrapper {
+  border-inline-start: 1px solid var(--privos-line) !important;
+}
+:root[zen-right-side="true"]:not([inDOMFullscreen="true"], [popup-window], [zen-compact-mode="true"]) #zen-appcontent-wrapper {
+  border-inline-end: 1px solid var(--privos-line) !important;
+}
+
+/* ---- the window is a dark pane of frosted glass: the picture of the desktop shines through, blurred by the desktop (session/hyprland.lua).
+   Pages are not: they have their own ground. Without a page there is only the glass and the search. ---- */
+#zen-tabbox-wrapper, #tabbrowser-tabbox, #tabbrowser-tabpanels, .browserSidebarContainer, .browserContainer, .browserStack {
+  background: transparent !important;
+}
+:root:not([zen-has-empty-tab="true"], [inDOMFullscreen="true"]) .browserContainer:not(.responsive-mode) > .browserStack::before {
+  content: "";                                            /* black right behind the page, seen by nobody: the browser then tells the desktop */
+  position: absolute;                                     /* that nothing shines through there, and scrolling costs half as much */
+  inset: var(--zen-browser-toolbar-inset, 0px) 0 auto 0;
+  margin-inline: auto;
+  width: var(--letterboxing-width, 100%);
+  height: var(--letterboxing-height, 100%);
+  background: var(--privos-black);
+}
+:root .browserContainer > .browserStack.exclude-letterboxing::before {
+  width: 100% !important;
+  height: 100% !important;
+}
+:root:not([zen-compact-mode="true"], [zen-should-be-dark-mode]) :is(#navigator-toolbox, #zen-appcontent-navbar-wrapper, zen-library) {
+  background: var(--privos-glass-more) !important;        /* where there is writing on it */
+}
+#main-window, #zen-main-app-wrapper {
+  background: transparent !important;                     /* also while another window is in front (Zen would turn grey then) */
+}
+:root[inDOMFullscreen="true"] #zen-main-app-wrapper {
+  background: var(--privos-black) !important;             /* a video that fills the screen */
+}
+:root[zen-private-window="true"]:not([zen-should-be-dark-mode]) {
+  --privos-glass: rgb(58 24 42 / 0.5) !important;         /* a private window: rose, like the Private session */
+}
+:root[zen-has-empty-tab="true"] .browserStack > browser {
+  opacity: 0 !important;                                  /* the empty page, a grey box */
+}
+@media not -moz-pref("zen.widget.linux.transparency") {   /* the switch for see-through windows is off: black instead of glass */
+  :root:not([zen-should-be-dark-mode]) {
+    --privos-glass: var(--privos-black) !important;
+    --privos-glass-more: var(--privos-black) !important;
+  }
+  :root[zen-private-window="true"]:not([zen-should-be-dark-mode]) {
+    --privos-glass: #180a11 !important;
+  }
+}
+
+/* ---- Zen's settings window ---- */
+#zen-settings-window {
+  --zen-settings-background: var(--privos-black) !important;
+  --zen-settings-main-mica-background: var(--privos-black) !important;
+  --zen-settings-sticky-background: var(--privos-black) !important;
+  --zen-settings-sidebar-background: var(--privos-raised) !important;
+  --zen-settings-sidebar-tint-shadow: none !important;
+  --zen-settings-sidebar-border-color: var(--privos-line) !important;
+  --zen-settings-sidebar-width: 236px !important;
+  --zen-settings-card-background: var(--privos-raised) !important;
+  --zen-settings-hover-background: var(--privos-hover) !important;
+  --zen-settings-button-background: var(--privos-hover) !important;
+  --zen-settings-button-background-hover: var(--privos-line) !important;
+  --zen-settings-primary-background-hover: #ffffff !important;
+  --zen-settings-separator-color: var(--privos-line) !important;
+  --zen-settings-text-color: var(--privos-text) !important;
+  --zen-settings-subtitle-color: var(--privos-sub) !important;
+  --zen-settings-muted-color: var(--privos-sub) !important;
+  --zen-settings-success-color: var(--privos-green) !important;
+  --zen-settings-warning-color: var(--privos-amber) !important;
+  --zen-settings-heart-color: var(--privos-red) !important;
+  --zen-settings-drop-before-shadow: inset 0 2px 0 var(--privos-light) !important;
+  --zen-settings-drop-after-shadow: inset 0 -2px 0 var(--privos-light) !important;
+  --zen-settings-art-key-face: linear-gradient(var(--privos-hover), var(--privos-hover)) !important;
+  --zen-settings-art-key-edge: var(--privos-field) !important;
+  --zen-settings-art-key-color: var(--privos-text) !important;
+  .zen-settings-button-primary {
+    background: var(--privos-light) !important;
+    color: var(--privos-black) !important;
+  }
+  [aria-checked="true"] > img {
+    outline-color: var(--privos-light) !important;
+  }
+  [aria-selected="true"] {
+    background: var(--privos-line) !important;
+    color: var(--privos-light) !important;
+  }
+}
+}

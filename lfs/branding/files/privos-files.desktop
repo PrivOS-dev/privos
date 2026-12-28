@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[de]=Dateien
+GenericName=PrivOS Files
+GenericName[de]=PrivOS-Dateien
+Comment=Browse your files and keep private ones in an encrypted vault
+Comment[de]=Dateien durchsuchen und private in einem verschlüsselten Tresor aufbewahren
+Exec=privos-shell files %f
+Icon=privos-files
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;vault;encrypted;private;usb;documents;

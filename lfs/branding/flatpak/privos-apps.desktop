@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Apps
+Name[de]=Apps
+GenericName=PrivOS Apps
+GenericName[de]=PrivOS-Apps
+Comment=Install and update apps from Flathub (Flatpak)
+Comment[de]=Apps aus Flathub (Flatpak) installieren und aktualisieren
+Exec=privos-shell apps
+Icon=privos-apps
+Terminal=false
+Categories=System;
+Keywords=flatpak;flathub;install;store;software;apps;programs;

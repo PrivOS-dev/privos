@@ -1,0 +1,12 @@
+#!/bin/bash
+# MPC-1.4.1
+# PKG: MPC-1.4.1
+./configure --prefix=/usr    \
+            --disable-static \
+            --docdir=/usr/share/doc/mpc-1.4.1
+
+make
+make html
+
+make install
+make install-html

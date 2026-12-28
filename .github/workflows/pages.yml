@@ -1,0 +1,88 @@
+# The website (site/): checked, built and published with GitHub Pages.
+#
+# It runs when something changes that the site is made of, when a release is published, and by hand (Actions > Website > Run workflow,
+# or: gh workflow run pages.yml; do that after you have uploaded more files to a release). Nothing here needs a secret. The download
+# table is made from the SHA256SUMS of the newest release; every address comes from the repository, so it works under any account and
+# name. One-time setting on GitHub: Settings > Pages > Build and deployment > Source: "GitHub Actions". See site/README.md.
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'README.de.md'
+      - 'LICENSE'
+      - 'lfs/stage2/20-config.sh'
+      - '.github/workflows/pages.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# one publication at a time, and none is cancelled half way
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  # A run that a release starts has the tag of the release as its ref, and the environment "github-pages" by default lets only the default
+  # branch deploy. So such a run builds nothing: it starts a new run on the default branch and ends. (A run that a run starts with the token
+  # of the repository does not happen, except for workflow_dispatch: that one always does.)
+  from-release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the build on the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH"
+
+  # deploy needs build, so a release run skips it too
+  build:
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the files of the repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Check the site
+        run: python3 -I site/build.py check
+
+      - name: Build the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+          GPG_FINGERPRINT: ${{ vars.GPG_FINGERPRINT }}
+        run: python3 -I site/ghbuild.py public
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish the site
+        id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,486 @@
+#!/usr/bin/python3 -I
+"""privos-flash - write a PrivOS image to a USB stick, check what was written and make the stick ready to boot.
+
+    sudo privos-flash privos-7.0-x86_64.img.zst            shows the sticks that may be written and asks which one
+    sudo privos-flash privos-7.0-x86_64.img.zst /dev/sdb   writes this one (after you have typed its name to confirm)
+    privos-flash --list                                    only shows the disks
+
+The image may be packed (.zst, .xz, .gz). If a checksum file (IMAGE.sha256 or SHA256SUMS) lies next to it, it is checked first.
+Everything on the stick is erased. Disks that are in use (mounted, the system disk, the disk the image is on) are never offered, and
+without --any-disk neither are disks that are neither removable nor connected by USB or SD card.
+
+What is written is read back and compared with the image first (that check covers every byte as it was written). Only then the stick is
+made ready to boot, and each change is printed: the backup GPT is moved to the end of a stick that is bigger than the image, and, for a
+PrivOS image from before 0.1.0-rc2, the boot flag of the protective MBR is cleared (those images set it; EDK2-based UEFI firmware from
+before July 2021 then ignores the whole stick and does not list it in the boot menu).
+
+Needs only Python 3.8+ (no other packages). On Windows or macOS use Rufus (DD image mode), balenaEtcher or dd instead."""
+import argparse
+import fcntl
+import gzip
+import hashlib
+import lzma
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+BLKGETSIZE64 = 0x80081272
+BLKSSZGET = 0x1268
+BLKFLSBUF = 0x1261
+BLKRRPART = 0x125F
+CHUNK = 4 << 20
+MIB = 1 << 20
+SYS = '/sys'                                           # tests may point these somewhere else
+PROC = '/proc'
+
+
+class Fail(Exception):
+    pass
+
+
+def gib(n):
+    return '%.1f GiB' % (n / 2 ** 30) if n >= 2 ** 30 else '%d MiB' % round(n / 2 ** 20)
+
+
+def rd(path, default=''):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4096).decode('utf-8', 'replace').strip()
+    except OSError:
+        return default
+
+
+# ------------------------------------------------------------------------------------------------ which disks may be written
+def mounted_sources():
+    """Block devices that are mounted or used as swap -> {path: where}."""
+    used = {}
+    for line in rd(PROC + '/self/mountinfo').splitlines():
+        f = line.split(' - ')
+        if len(f) == 2:
+            parts = f[1].split()
+            mp = line.split()[4] if len(line.split()) > 4 else ''
+            if len(parts) >= 2 and parts[1].startswith('/dev/'):
+                used[os.path.realpath(parts[1])] = mp.replace('\\040', ' ')
+    for line in rd(PROC + '/swaps').splitlines()[1:]:
+        if line.startswith('/dev/'):
+            used[os.path.realpath(line.split()[0])] = 'swap'
+    return used
+
+
+def whole_disk(devpath):
+    """/dev/sdb1 -> /dev/sdb"""
+    name = os.path.basename(os.path.realpath(devpath))
+    p = os.path.join(SYS, 'class/block', name)
+    if os.path.exists(os.path.join(p, 'partition')):
+        return '/dev/' + os.path.basename(os.path.dirname(os.path.realpath(p)))
+    return '/dev/' + name
+
+
+def list_disks(image_path=None):
+    used = mounted_sources()
+    busy = {}
+    for src, where in used.items():
+        busy.setdefault(whole_disk(src), where)
+    # an encrypted or RAID device that is in use keeps the disks below it busy as well
+    for n in sorted(os.listdir(os.path.join(SYS, 'block'))):
+        if re.match(r'(dm-|md)\d', n) and '/dev/' + n in used:
+            sd = os.path.join(SYS, 'block', n, 'slaves')
+            for slave in (os.listdir(sd) if os.path.isdir(sd) else []):
+                busy.setdefault(whole_disk('/dev/' + slave), 'used by ' + n)
+    src = find_mount_source(image_path) if image_path else None
+    home = whole_disk(src) if src else None
+    out = []
+    for n in sorted(os.listdir(os.path.join(SYS, 'block'))):
+        if re.match(r'(loop|ram|zram|dm-|md|nbd|fd|sr)\d', n):
+            continue
+        base = os.path.join(SYS, 'block', n)
+        try:
+            size = int(rd(base + '/size')) * 512
+        except ValueError:
+            continue
+        if size == 0:
+            continue
+        path = os.path.realpath(base)
+        bus = ('USB' if '/usb' in path else 'NVMe' if '/nvme' in path else 'SD/MMC' if '/mmc' in path else 'virtio' if '/virtio' in path
+               else 'SATA' if '/ata' in path else 'SCSI' if '/host' in path else '?')
+        model = re.sub(r'\s+', ' ', ' '.join(x for x in (rd(base + '/device/vendor'), rd(base + '/device/model')) if x))
+        d = {'path': '/dev/' + n, 'size': size, 'bus': bus, 'model': model, 'removable': rd(base + '/removable') == '1', 'why': ''}
+        if home == '/dev/' + n:
+            d['why'] = 'the image is on this disk'
+        elif '/dev/' + n in busy:
+            d['why'] = 'in use (%s)' % busy['/dev/' + n]
+        elif rd(base + '/ro') == '1':
+            d['why'] = 'read-only'
+        elif not (d['removable'] or bus in ('USB', 'SD/MMC')):
+            d['why'] = 'an internal disk (not removable, not USB)'
+        out.append(d)
+    return out
+
+
+def find_mount_source(path):
+    """The block device the file `path` lies on (or None)."""
+    try:
+        dev = os.stat(path).st_dev
+    except OSError:
+        return None
+    for line in rd(PROC + '/self/mountinfo').splitlines():
+        f = line.split()
+        try:
+            major, minor = (int(x) for x in f[2].split(':'))
+        except (IndexError, ValueError):
+            continue
+        if os.makedev(major, minor) == dev:
+            rest = line.split(' - ')[1].split()
+            if len(rest) >= 2 and rest[1].startswith('/dev/'):
+                return rest[1]
+    return None
+
+
+def show_disks(disks):
+    ok = [d for d in disks if not d['why']]
+    print('Disks that can be written:' if ok else 'No USB stick or SD card found that can be written. Plug it in and try again.')
+    for i, d in enumerate(ok, 1):
+        print('  %d) %-12s %10s  %-6s %s' % (i, d['path'], gib(d['size']), d['bus'], d['model']))
+    rest = [d for d in disks if d['why']]
+    if rest:
+        print('Not offered:')
+        for d in rest:
+            print('     %-12s %10s  %-6s %-24s %s' % (d['path'], gib(d['size']), d['bus'], d['model'][:24], d['why']))
+    return ok
+
+
+# ------------------------------------------------------------------------------------------------ the image
+def open_image(path):
+    """-> (file object with the raw image, size or None, the name without .zst/.xz/.gz)"""
+    low = path.lower()
+    if low.endswith('.xz'):
+        return lzma.open(path, 'rb'), None
+    if low.endswith('.gz'):
+        return gzip.open(path, 'rb'), None
+    if low.endswith('.zst') or low.endswith('.zstd'):
+        try:
+            from compression import zstd                      # Python 3.14
+            return zstd.open(path, 'rb'), None
+        except ImportError:
+            pass
+        if shutil.which('zstd'):
+            p = subprocess.Popen(['zstd', '-dc', '--', path], stdout=subprocess.PIPE)
+            return p.stdout, None
+        raise Fail('this file is packed with zstd: install the "zstd" program (or use Python 3.14) or unpack it first')
+    return open(path, 'rb'), os.path.getsize(path)
+
+
+def expected_hash(image):
+    """A checksum from IMAGE.sha256 or SHA256SUMS next to the image, for the file as it is (packed or not): hex or None."""
+    d, n = os.path.split(os.path.abspath(image))
+    for cand in (image + '.sha256', os.path.join(d, 'SHA256SUMS'), os.path.join(d, 'SHA256SUMS.txt')):
+        try:
+            for line in open(cand, encoding='utf-8', errors='replace'):
+                m = re.match(r'([0-9a-fA-F]{64})\s+\*?(\S.*)$', line.strip())
+                if m and os.path.basename(m.group(2).strip()) == n:
+                    return m.group(1).lower()
+                m = re.fullmatch(r'([0-9a-fA-F]{64})', line.strip())
+                if m and cand.endswith('.sha256'):
+                    return m.group(1).lower()
+        except OSError:
+            continue
+    return None
+
+
+def file_sha256(path, label='Checking the file'):
+    h = hashlib.sha256()
+    size = os.path.getsize(path)
+    done = 0
+    with open(path, 'rb') as f:
+        while True:
+            b = f.read(CHUNK)
+            if not b:
+                break
+            h.update(b)
+            done += len(b)
+            progress(label, done, size)
+    end_progress()
+    return h.hexdigest()
+
+
+_last = [0.0]
+
+
+def progress(label, done, total, started=None):
+    now = time.time()
+    if now - _last[0] < 0.25 and not (total and done >= total):
+        return
+    _last[0] = now
+    if not sys.stdout.isatty():
+        return
+    pct = ('%3d %%' % (100 * done // total)) if total else gib(done)
+    extra = ''
+    if started and now > started + 2:
+        rate = done / (now - started)
+        extra = '  %d MiB/s' % (rate / 2 ** 20)
+        if total:
+            extra += ', about %d s to go' % ((total - done) / rate)
+    sys.stdout.write('\r%-26s %s%s\033[K' % (label, pct, extra))
+    sys.stdout.flush()
+
+
+def end_progress():
+    if sys.stdout.isatty():
+        sys.stdout.write('\r\033[K')
+        sys.stdout.flush()
+
+
+# ------------------------------------------------------------------------------------------------ GPT
+def fix_backup_gpt(fd, disk_bytes):
+    """After an image made for a smaller disk was written: move the backup GPT to the end of the disk and widen the table to it, so that
+    no tool complains ("alternate GPT header not at the end of the disk"). -> text of what happened."""
+    ss = 512
+    prim = bytearray(os.pread(fd, ss, ss))
+    if prim[:8] != b'EFI PART':
+        return 'no GPT on the stick (nothing to move)'
+    hsize = struct.unpack_from('<I', prim, 12)[0]
+    cur, backup, first, last = struct.unpack_from('<QQQQ', prim, 24)
+    entries_lba, n, esize = struct.unpack_from('<QII', prim, 72)
+    total = disk_bytes // ss
+    if backup >= total - 1:
+        return 'the backup GPT is already at the end'
+    esectors = (n * esize + ss - 1) // ss
+    entries = os.pread(fd, esectors * ss, entries_lba * ss)
+    old = bytearray(os.pread(fd, ss, backup * ss))
+    new_last = total - 2 - esectors
+    # the primary header: where the backup is now, and how far the partitions may reach
+    struct.pack_into('<Q', prim, 32, total - 1)
+    struct.pack_into('<Q', prim, 48, new_last)
+    struct.pack_into('<I', prim, 16, 0)
+    struct.pack_into('<I', prim, 16, zlib.crc32(bytes(prim[:hsize])) & 0xffffffff)
+    # the backup header: the same table seen from the other end of the disk
+    bk = bytearray(prim)
+    struct.pack_into('<Q', bk, 24, total - 1)
+    struct.pack_into('<Q', bk, 32, 1)
+    struct.pack_into('<Q', bk, 72, total - 1 - esectors)
+    struct.pack_into('<I', bk, 16, 0)
+    struct.pack_into('<I', bk, 16, zlib.crc32(bytes(bk[:hsize])) & 0xffffffff)
+    mbr = bytearray(os.pread(fd, ss, 0))
+    if mbr[510:512] == b'\x55\xaa' and mbr[450] == 0xEE:                   # protective MBR: one partition of type EE over the whole disk
+        struct.pack_into('<II', mbr, 454, 1, min(total - 1, 0xFFFFFFFF))
+        os.pwrite(fd, bytes(mbr), 0)
+    os.pwrite(fd, entries, (total - 1 - esectors) * ss)
+    os.pwrite(fd, bytes(bk), (total - 1) * ss)
+    os.pwrite(fd, bytes(prim), ss)
+    if old[:8] == b'EFI PART':                         # the old backup copy is now in the middle of free space: it must not be taken for a real one
+        os.pwrite(fd, bytes(ss), backup * ss)
+        os.pwrite(fd, bytes(esectors * ss), (backup - esectors) * ss)
+    os.fsync(fd)
+    return 'the backup GPT was moved to the end of the stick (%s usable)' % gib((new_last - first + 1) * ss)
+
+
+def old_pmbr_flag(head):
+    """`head` = the first bytes of an image. -> the boot flag of its protective MBR when it is a PrivOS image that sets it
+    (0.1.0-rc1 did: 0x80), else 0. Only PrivOS images are looked at (a partition is named "PrivOS"): in someone else's image the flag
+    may be there on purpose."""
+    if len(head) < 1024 or head[510:512] != b'\x55\xaa' or head[450] != 0xEE or head[446] == 0 or head[512:520] != b'EFI PART':
+        return 0
+    entries_lba, n, esize = struct.unpack_from('<QII', head, 512 + 72)
+    if esize < 128 or not 0 < n <= 128 or entries_lba < 2 or (entries_lba * 512 + n * esize) > len(head):
+        return 0
+    table = head[entries_lba * 512:entries_lba * 512 + n * esize]
+    names = (table[i * esize + 56:(i + 1) * esize].decode('utf-16-le', 'replace').split('\0')[0] for i in range(n))
+    return head[446] if 'PrivOS' in names else 0
+
+
+def clear_pmbr_flag(fd):
+    """Clears the boot flag of the protective MBR on the stick: ONE byte (offset 446 of the first sector), read back from the stick.
+    -> text of what happened"""
+    sector = bytearray(os.pread(fd, 512, 0))
+    if sector[510:512] != b'\x55\xaa' or sector[450] != 0xEE:
+        raise Fail('the first sector of the stick is not what was written: not touching it (a faulty stick?). Do not use it.')
+    old, sector[446] = sector[446], 0
+    os.pwrite(fd, bytes(sector), 0)
+    os.fsync(fd)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)               # read it back from the stick, not from the cache
+    except (AttributeError, OSError):
+        pass
+    if os.pread(fd, 512, 0) != bytes(sector):
+        raise Fail('the stick does not hold what was written (a faulty stick?). Do not use it.')
+    return ('The boot flag (0x%02x) of the protective MBR was cleared, one byte: this image sets it, and some UEFI firmware ignores '
+            'a stick that has it.' % old)
+
+
+# ------------------------------------------------------------------------------------------------ writing
+def write_image(src, dev_path, size_hint, allow_file):
+    st = os.stat(dev_path)
+    is_blk = (st.st_mode & 0o170000) == 0o060000
+    if not is_blk and not allow_file:
+        raise Fail('%s is not a block device' % dev_path)
+    fd = os.open(dev_path, os.O_RDWR | os.O_EXCL if is_blk else os.O_RDWR)
+    try:
+        if is_blk:
+            dev_bytes = struct.unpack('Q', fcntl.ioctl(fd, BLKGETSIZE64, b'\0' * 8))[0]
+        else:
+            dev_bytes = os.lseek(fd, 0, os.SEEK_END)
+            os.lseek(fd, 0, os.SEEK_SET)
+        if size_hint and size_hint > dev_bytes:
+            raise Fail('the image (%s) is larger than the stick (%s)' % (gib(size_hint), gib(dev_bytes)))
+        h = hashlib.sha256()
+        done = 0
+        head = b''                                                  # the first MiB of the image: what kind of image is it?
+        t0 = time.time()
+        # the first blocks last: until the end the stick does not look like a PrivOS stick, so a stopped write leaves nothing half-bootable
+        while True:
+            b = src.read(CHUNK)
+            if not b:
+                break
+            if done + len(b) > dev_bytes:
+                raise Fail('the image does not fit on the stick (%s)' % gib(dev_bytes))
+            if len(head) < MIB:
+                head += b[:MIB - len(head)]
+            h.update(b)
+            os.pwrite(fd, b, done)
+            done += len(b)
+            progress('Writing', done, size_hint, t0)
+        end_progress()
+        os.fsync(fd)
+        if is_blk:
+            try:
+                fcntl.ioctl(fd, BLKFLSBUF)
+            except OSError:
+                pass
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except (AttributeError, OSError):
+            pass
+        return fd, dev_bytes, done, h.hexdigest(), is_blk, old_pmbr_flag(head)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def verify(fd, nbytes, want):
+    h = hashlib.sha256()
+    pos = 0
+    t0 = time.time()
+    while pos < nbytes:
+        b = os.pread(fd, min(CHUNK, nbytes - pos), pos)
+        if not b:
+            break
+        h.update(b)
+        pos += len(b)
+        progress('Checking the stick', pos, nbytes, t0)
+    end_progress()
+    return h.hexdigest() == want
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog='privos-flash', description='Write a PrivOS image to a USB stick.')
+    ap.add_argument('image', nargs='?', help='the image (.img, .img.zst, .img.xz, .img.gz)')
+    ap.add_argument('device', nargs='?', help='the whole disk, e.g. /dev/sdb (not a partition like /dev/sdb1)')
+    ap.add_argument('--list', action='store_true', help='only show the disks')
+    ap.add_argument('--sha256', help='the checksum of the image file (as published)')
+    ap.add_argument('--yes', action='store_true', help='do not ask (a device must be named)')
+    ap.add_argument('--no-verify', action='store_true', help='do not read the stick back')
+    ap.add_argument('--any-disk', action='store_true', help='also internal disks (dangerous)')
+    ap.add_argument('--allow-file', action='store_true', help=argparse.SUPPRESS)
+    ap.add_argument('--dry-run', action='store_true', help='check everything, write nothing')
+    ap.add_argument('--sys', default=None, help=argparse.SUPPRESS)
+    ap.add_argument('--proc', default=None, help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    global SYS, PROC
+    if a.sys:
+        SYS = a.sys
+    if a.proc:
+        PROC = a.proc
+    try:
+        if a.list or not a.image:
+            show_disks(list_disks(a.image))
+            if not a.list and not a.image:
+                print('\nUsage: privos-flash IMAGE [DEVICE]   (see privos-flash --help)')
+            return 0
+        if not os.path.isfile(a.image):
+            raise Fail('no such file: %s' % a.image)
+        if os.geteuid() != 0 and not a.allow_file and not a.dry_run:
+            raise Fail('writing to a disk needs root: run  sudo privos-flash %s' % ' '.join(argv))
+        want = (a.sha256 or '').lower() or expected_hash(a.image)
+        if want:
+            got = file_sha256(a.image)
+            if got != want:
+                raise Fail('the checksum of %s is wrong (the download is damaged or not the file it should be):\n  expected %s\n  found    %s'
+                           % (os.path.basename(a.image), want, got))
+            print('Checksum of the image file is correct.')
+        else:
+            print('No checksum to compare with (give --sha256 HEX or put SHA256SUMS next to the image). Continuing.')
+        disks = list_disks(a.image)
+        dev = a.device
+        if not dev:
+            ok = show_disks(disks)
+            if not ok or not sys.stdin.isatty():
+                return 1
+            ans = input('\nWhich one? (number, or q to quit) ').strip()
+            if not ans.isdigit() or not 1 <= int(ans) <= len(ok):
+                print('Nothing written.')
+                return 1
+            dev = ok[int(ans) - 1]['path']
+        chosen = next((d for d in disks if os.path.realpath(d['path']) == os.path.realpath(dev)), None)
+        if not a.allow_file:
+            if re.search(r'\d$', dev) and os.path.exists(os.path.join(SYS, 'class/block', os.path.basename(dev), 'partition')):
+                raise Fail('%s is a partition; give the whole disk (%s)' % (dev, whole_disk(dev)))
+            if chosen is None:
+                raise Fail('%s is not a disk (see privos-flash --list)' % dev)
+            if chosen['why'] and not (a.any_disk and chosen['why'].startswith('an internal disk')):
+                raise Fail('%s cannot be written: %s' % (dev, chosen['why']))
+            print('\n  %s  %s  %s  %s' % (dev, gib(chosen['size']), chosen['bus'], chosen['model']))
+            print('  EVERYTHING ON IT WILL BE ERASED.')
+            if a.dry_run:
+                print('(dry run: nothing is written)')
+                return 0
+            if not a.yes:
+                want_name = os.path.basename(dev)
+                if input('Type  %s  to continue: ' % want_name).strip() != want_name:
+                    print('Nothing written.')
+                    return 1
+        src, size = open_image(a.image)
+        with src:
+            fd, dev_bytes, nbytes, digest, is_blk, flag = write_image(src, dev, size, a.allow_file)
+        try:
+            if not a.no_verify:
+                if not verify(fd, nbytes, digest):
+                    raise Fail('the stick does not hold what was written (a faulty stick?). Do not use it.')
+                print('Written and checked: %s.' % gib(nbytes))
+            else:
+                print('Written: %s.' % gib(nbytes))
+            # From here on the stick is changed on purpose, so it no longer equals the image byte for byte: the check above is done,
+            # and every change is printed.
+            if flag:
+                print(clear_pmbr_flag(fd))
+            if dev_bytes > nbytes + 4096 and (not is_blk or fcntl.ioctl(fd, BLKSSZGET, b'\0' * 4) == struct.pack('i', 512)):
+                print(fix_backup_gpt(fd, dev_bytes))
+            if is_blk:
+                try:
+                    fcntl.ioctl(fd, BLKRRPART)
+                except OSError:
+                    pass
+        finally:
+            os.close(fd)
+        os.sync()
+        print('Done. You can remove the stick now.')
+        return 0
+    except Fail as e:
+        end_progress()
+        print('privos-flash: %s' % e, file=sys.stderr)
+        return 1
+    except PermissionError as e:
+        print('privos-flash: %s (run it with sudo)' % e, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        end_progress()
+        print('\nStopped. The stick is not usable.', file=sys.stderr)
+        return 130
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

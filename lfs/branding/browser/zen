@@ -1,0 +1,63 @@
+#!/bin/sh
+# zen - starts Zen Browser (installed unchanged in /usr/lib/zen, see stage3/G-050-zen.sh)
+# The browser settings are not here: they sit in root-owned files next to the binary (distribution/policies.json, privos.cfg).
+# This script puts the browser into its own group (privos-run: Settings > Apps knows it by that) and sets how it talks to the desktop. Everything goes through the normal user's own Zen profile
+# in the home directory (in the Private session that is the RAM disk: nothing reaches the disk).
+
+# (inside privos-box nothing but the browser itself can be started: there the group is that of whoever started the box, and this script does without
+# other programs wherever it matters)
+[ "$PRIVOS_APP" = zen ] || [ -n "$PRIVOS_BOX" ] || [ ! -x /usr/bin/privos-run ] || exec /usr/bin/privos-run zen -- "$0" "$@"
+
+# Wayland only: there is no X server in PrivOS (Hyprland is built without XWayland), and GTK must not try one
+export GDK_BACKEND=wayland
+export MOZ_ENABLE_WAYLAND=1
+# no accessibility bus: nothing in PrivOS would read it, and the bus daemons cost memory
+export GTK_A11Y=none
+# no crash dumps (they would hold parts of the pages that were open) and no crash report client
+export MOZ_CRASHREPORTER_DISABLE=1
+# after a crash, start normally instead of asking for safe mode
+export MOZ_DISABLE_AUTO_SAFE_MODE=1
+# onion sites (*.onion): the browser opens them only when Tor looks up the names, that is when the one name server is the local one. When it is
+# set to use the VPN (Settings > Apps), the name server of the VPN is asked, and that must not learn which onion site you want: there the browser
+# refuses such names, as Zen does everywhere by itself. privos.cfg reads this variable. (PRIVOS_NET comes from privos-run)
+unset PRIVOS_TOR_NAMES
+ns=
+while read -r k v _; do [ "$k" = nameserver ] && ns="$ns $v"; done 2>/dev/null < /etc/resolv.conf
+case "$PRIVOS_NET|$PRIVOS_BOX" in "tor|"*|"|") [ "$ns" = " 127.0.0.1" ] && export PRIVOS_TOR_NAMES=1 ;; esac      # (a box that does not say which way: no)
+
+# The browser looks like the desktop: its colours, its font, thin straight lines, and the desktop shines through as through frosted glass. Two small
+# files in the profile fetch the style sheets for that from the system (/usr/share/privos/zen). They only reach the browser's own window and pages:
+# no website can see them. Off: about:config, privos.look = false. A new profile is made here with the names Zen would choose, so that they are there
+# at the first start; somebody's own userChrome.css is left alone.
+Z=${XDG_CONFIG_HOME:-$HOME/.config}/zen
+if [ ! -e "$Z/profiles.ini" ] && [ ! -e "$HOME/.zen" ]; then
+  p="$(tr -dc a-z0-9 < /dev/urandom | head -c 8).Default (release)"
+  if mkdir -p "$Z/$p" 2>/dev/null; then
+    chmod 700 "$Z/$p"
+    printf '[General]\nStartWithLastProfile=1\nVersion=2\n\n[Profile0]\nName=Default (release)\nIsRelative=1\nPath=%s\nDefault=1\n\n[InstallB6A882D78EBE13F6]\nDefault=%s\nLocked=1\n' "$p" "$p" > "$Z/profiles.ini"
+    printf '[B6A882D78EBE13F6]\nDefault=%s\nLocked=1\n' "$p" > "$Z/installs.ini"
+  fi
+fi
+for p in "$Z"/*.*/ "$HOME"/.zen/*.*/; do
+  [ -d "$p" ] || continue
+  c=${p}chrome
+  # (what PrivOS put here before 28 December 2026 only made the frame around a page black: it makes room)
+  [ "$(cksum < "$c/userChrome.css")" = "2844846615 187" ] && rm -f "$c/userChrome.css"
+  { [ -e "$c/userChrome.css" ] || [ -L "$c/userChrome.css" ]; } && continue
+  mkdir -p "$c" || continue
+  for f in userChrome userContent; do
+    { [ -e "$c/$f.css" ] || [ -L "$c/$f.css" ]; } && continue
+    printf '/* PrivOS: the browser looks like the desktop. Off: about:config, privos.look = false. Your own rules can follow below;\n   /usr/bin/zen does not touch this file again. */\n@import url("file:///usr/share/privos/zen/%s.css");\n' $f > "$c/$f.css"
+  done
+done 2>/dev/null
+
+# GTK, which draws the browser's file dialogs, keeps no list of the files that were saved or chosen there (/etc/gtk-3.0/settings.ini). The list that an
+# older PrivOS had made goes, unless somebody has GTK settings of their own.
+[ -e "${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/settings.ini" ] || rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/recently-used.xbel" 2>/dev/null
+
+# PrivOS has fetched a newer Zen (docs/UPDATE.md, "The browser and the apps"): it is put in place while no browser runs, and that is now
+[ -e /run/privos/zen-waiting ] && [ -z "$PRIVOS_BOX" ] && /usr/lib/privos/zen-switch
+# Going back to an older version keeps the profile (without this the browser would only offer a new, empty one)
+export MOZ_ALLOW_DOWNGRADE=1
+
+exec /usr/lib/zen/zen "$@"

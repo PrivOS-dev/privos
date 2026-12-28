@@ -1,0 +1,18 @@
+The processor draws although the graphics card has a driver. For Hyprland 0.57.2; made for PrivOS, under the licence of Hyprland (BSD-3-Clause).
+
+privos-session sets LIBGL_ALWAYS_SOFTWARE=1 when the driver of the card fails or the owner wants it that way (docs/HARDWARE.md). Mesa then draws
+into the simple buffers of the card, and those can only be made at the card itself (/dev/dri/card0), not at its render node: Hyprland took the
+render node and stayed black. The change is marked "PrivOS" in the code. The other half is in aquamarine-0.16.0-privos.patch;
+tools/gfxdrawtest.py checks both.
+--- a/src/render/OpenGL.cpp
++++ b/src/render/OpenGL.cpp
+@@ -121,7 +121,8 @@
+ }
+ 
+ static int openRenderNode(int drmFd) {
+-    auto renderName = drmGetRenderDeviceNameFromFd(drmFd);
++    // PrivOS: when the processor draws, its pictures are the simple buffers of the card, and those cannot be made at its render node
++    auto renderName = Env::envEnabled("LIBGL_ALWAYS_SOFTWARE") ? nullptr : drmGetRenderDeviceNameFromFd(drmFd);
+     if (!renderName) {
+         // This can happen on split render/display platforms, fallback to
+         // primary node

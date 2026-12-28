@@ -1,0 +1,6 @@
+# The font of the terminals and of the cards on the desktop: Terminess Nerd Font Mono (Terminus TTF with the Nerd Fonts symbols), release v3.5.1
+# of nerd-fonts, archive Terminus.tar.xz. Two of its files and its licence lie in sources/ under these names (I-sources.sha256 has their sums).
+Terminus.tar.xz https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/Terminus.tar.xz
+  TerminessNerdFontMono-Regular.ttf -> TerminessNerdFontMono-3.5.1-Regular.ttf
+  TerminessNerdFontMono-Bold.ttf    -> TerminessNerdFontMono-3.5.1-Bold.ttf
+  LICENSE.txt                       -> Terminess-3.5.1-LICENSE.txt

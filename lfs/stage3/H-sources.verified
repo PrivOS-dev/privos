@@ -1,0 +1,38 @@
+# What vouched for the source files of group H (written by fetch-H.py; "TOFU" = nothing else vouched for it)
+a822afacfc3a36196dbf7fa567f8d366114779564146903fceef0805b5147a14  flatpak-1.18.6.tar.xz  ok
+    match    release page: GitHub release page
+    match    publisher checksum file: flatpak-1.18.6.tar.xz.sha256sum
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d  bubblewrap-0.13.1.tar.xz  ok
+    match    release page: release notes + GitHub release page
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+5450dda586ec3bb3ca709d311e845487883faa3b09cf562608d7e84f4311dced  xdg-dbus-proxy-0.1.9.tar.xz  ok
+    match    release page: release notes + GitHub release page
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+d21add5ffaabfdbacfe267be3d6dfefb739935f07ae8e105ff0d3c1c32c6efb9  libostree-2026.8.tar.xz  ok
+    match    release page: GitHub release page
+6b845d352c6d7887d8d134c43d86850d40f5dcee11ad1675c18197ae4d869d42  libseccomp-2.6.2.tar.gz  ok
+    match    release page: signed release notes + GitHub release page
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+55c5c141a564245b8f8fbe7698663c87a45a7333c2a2c56f06f811ab73b212dd  json-glib-1.10.8.tar.xz  ok
+    match    release page: GNOME .sha256sum
+    match    publisher checksum file: json-glib-1.10.8.sha256sum
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+2bf94e0e677e5a8fc31f79dd323f91c5416b36fb851058bc1e8bce39f2642434  gpgme-2.3.1.tar.bz2  ok
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+    match    PGP: good PGP signature of "Werner Koch (dist signing 2020)" (key 6DAA6E64A76D2840571B4902528897B826403ADA), a GnuPG release key
+2cb894b873aac5fc9e9b6228d4e795f7236d16e429ed2de8f95179a131be3a68  libxmlb-0.3.30.tar.xz  ok
+    match    release page: GitHub release page
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+a59cc3331e2eb903ec36933ad52a45888041cac31e44f553a00511131242c483  libfyaml-0.9.6.tar.gz  ok
+    match    release page: GitHub release page
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+8daa01a4d66c73f036aa92af9bf76abfe8408eaa76fcda6ca54fa8ef5b93ed17  AppStream-1.2.3.tar.xz  TOFU
+    n/a      Arch PKGBUILD: Arch builds from a git tag, its checksum is of a git checkout, not comparable
+908d480b884e4c8418067f47abf4c4a90ac920b2b4e9436d6ca18080337b2dac  pyparsing-3.3.4-py3-none-any.whl  ok
+    match    release page: PyPI file page
+    match    PyPI metadata: pypi.org/pypi/pyparsing/3.3.4/json
+bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee  fuse-3.18.3.tar.gz  ok
+    match    release page: GitHub release page
+    n/a      Arch PKGBUILD: version 3.18.3 there, no comparable sha256
+# Signature files kept but NOT checked: libseccomp-2.6.2.tar.gz.asc, libxmlb-0.3.30.tar.xz.asc, AppStream-1.2.3.tar.xz.asc, fuse-3.18.3.tar.gz.sig

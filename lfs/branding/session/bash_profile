@@ -1,0 +1,23 @@
+# ~/.bash_profile (PrivOS)
+[ -f ~/.bashrc ] && . ~/.bashrc
+# Started from the PrivOS start screen (Desktop or Gateway): go straight into the session; logging out of it
+# returns to the start screen. If the session fails, show why before the start screen comes back.
+if [ -n "${PRIVOS_START:-}" ]; then
+  unset PRIVOS_START
+  . /usr/lib/privos/i18n.sh
+  if ! privos-desktop; then
+    echo
+    read -r -s -n 1 -p "$(_ 'The session did not start. Press any key to go back.')" _k
+    echo
+  fi
+  exit
+fi
+case "$(tty)" in
+  /dev/tty[0-9]*)
+    . /usr/lib/privos/i18n.sh
+    echo
+    printf '  %s  privos-desktop\n' "$(_ 'Start the desktop:')"
+    printf '  %s  privos-lang en | de\n' "$(_ 'Change the language:')"
+    printf '  %s  privos-check\n' "$(_ 'Check the system:')"
+    echo ;;
+esac

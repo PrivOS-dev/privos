@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+# zen-switch: a browser is about to start (/usr/bin/zen): root's side may put the newer version in place now (/usr/lib/privos/zenup). Waits until that is done
+import socket
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(15)
+try:
+    s.connect('/run/privos/zen-switch.sock')
+    s.recv(1)
+except OSError:
+    pass

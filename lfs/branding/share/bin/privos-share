@@ -1,0 +1,90 @@
+#!/usr/bin/python3 -I
+"""privos-share - photos from the phone, and files for a friend over Tor (docs/SHARE.md in the source tree)
+
+  privos-share phone [FOLDER]     shows a QR code; the phone opens the page behind it and sends photos and files into FOLDER (default: ~/Pictures)
+  privos-share send FILE...       makes a link that a friend opens in Tor Browser, to load the files and folders from this computer
+        --once                    the link ends as soon as everything was loaded once
+
+Both work until the program ends (Ctrl+C). The windows of the desktop use the same: Files > Send over Tor, and "Photos from the phone" in the launcher."""
+import json
+import os
+import subprocess
+import sys
+
+LIB = "/usr/lib/privos/share"
+WHY = {"gateway": "This does not work behind a Tor gateway VM.", "no-network": "This computer is not in a local network.", "no-tor": "Tor is not running.",
+       "firewall": "The firewall did not take the rule.", "forbidden": "Only the desktop user may do this.", "many": "These are too many files.",
+       "unreadable": "One of the files cannot be read.", "gone": "The network has changed.", "once": "Everything was downloaded. The link does not work any more."}
+
+
+def start(what, paths, extra=(), **kw):
+    """in a box: only this folder, or only these files"""
+    cmd = ["privos-box", "--profile", "share"]
+    for p in paths:
+        cmd += ["--rw" if what == "phone" else "--ro", p]
+    return cmd + ["--", "/usr/bin/python3", "-I", "%s/%s.py" % (LIB, what), *paths, *extra]
+
+
+def main(argv):
+    if argv[:1] == ["--window"]:                              # the windows: they read the lines themselves
+        what, rest = argv[1], argv[2:]
+        extra = [a for a in rest if a == "--fetch"]
+        paths = [os.path.realpath(a) for a in rest if a != "--fetch"]
+        if what == "phone":
+            for p in paths:
+                os.makedirs(p, mode=0o700, exist_ok=True)
+        cmd = start(what, paths, extra)
+        os.execvp(cmd[0], cmd)
+    if argv[:1] not in (["phone"], ["send"]) or argv[0] == "send" and not [a for a in argv[1:] if a != "--once"] or argv[0] == "phone" and len(argv) > 2:
+        print(__doc__)
+        return 0 if argv[:1] in ([], ["-h"], ["--help"]) else 2
+    what, once = argv[0], "--once" in argv
+    paths = [os.path.realpath(a) for a in argv[1:] if a != "--once"] or [os.path.expanduser("~/Pictures")]
+    if what == "phone":
+        os.makedirs(paths[0], exist_ok=True)
+    p = subprocess.Popen(start(what, paths), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    if once:
+        p.stdin.write('{"once": true}\n')
+        p.stdin.flush()
+    names, code = {}, 1
+    try:
+        for line in p.stdout:
+            e = json.loads(line)
+            kind = e.get("event")
+            if kind == "ready":
+                code = 0
+                if what == "phone":
+                    show(e["rows"])
+                print(e["url"])
+                print("Scan it with the phone (in the same Wi-Fi). Ctrl+C ends it." if what == "phone" else "Tor makes the address known, that takes up to a minute ...", flush=True)
+            elif kind == "published":
+                print("The link works now, for as long as this program runs. Ctrl+C ends it.", flush=True)
+            elif kind == "phone":
+                print("The phone has opened the page.", flush=True)
+            elif kind == "visit":
+                print("Somebody has opened the link.", flush=True)
+            elif kind == "load":
+                names[e["id"]] = e["name"]
+            elif kind == "loaded":
+                print("Downloaded: " + names.get(e["id"], ""), flush=True)
+            elif kind == "done":
+                print(e["path"], flush=True)
+            elif kind == "end" and e["why"]:
+                print(WHY.get(e["why"], "It did not work."), file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        p.stdin.close()
+        p.wait(10)
+        return 0
+    return p.wait() or code
+
+
+def show(rows):
+    """two rows of squares are one line of text; dark on light, whatever the colours of the terminal are"""
+    n = len(rows) + 4
+    rows = ["0" * n] * 2 + ["00" + r + "00" for r in rows] + ["0" * n] * 3
+    for a, b in zip(rows[::2], rows[1::2]):
+        print("\033[30;107m" + "".join({"00": " ", "10": "▀", "01": "▄", "11": "█"}[x + y] for x, y in zip(a, b)) + "\033[0m")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

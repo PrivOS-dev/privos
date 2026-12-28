@@ -1,0 +1,450 @@
+#!/usr/bin/python3 -I
+"""zenup: the browser gets its new versions without a new PrivOS (docs/UPDATE.md, "The browser and the apps").
+
+    zenup boot       at the start: which of the versions on the disk is the newest? That one is put in place (over /usr/lib/zen)
+    zenup due        now and then: is it time to look? Then like
+    zenup now        look, load, unpack, try, and put it in place, or later, when no browser runs
+    zenup switch     /usr/bin/zen asks on a socket: a new version waits, and no browser runs
+    zenup session    Settings > Updates asks on a socket
+
+This is root's part. It never speaks to the network and never opens the archive: zenup-net does, a user without rights. /var/lib/privos-zen:
+
+    in/              belongs to that user: the answer of the release page, the download, the unpacked tree
+    20261222114315/  a version that is ready (its number: when Zen built it). The files are root's; only a version that has passed zenup-try gets here
+    state.json       what is known: {"auto": false, "back": {"to": BUILD, "from": BUILD}, "seen": {TAG: BUILD | [why, how often]}, ...}
+
+/usr/lib/zen in the image stays as it is: another version is mounted over it, so that everything that knows this path (the profile of the browser, its box)
+stays right, and it is the last way back. Nothing is changed under a running browser."""
+import contextlib
+import fcntl
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+ROOT = os.environ.get('PRIVOS_ROOT', '')                                  # (tests)
+HOME, ZEN, RUN = ROOT + '/var/lib/privos-zen', ROOT + '/usr/lib/zen', ROOT + '/run/privos'
+IN, STATE = HOME + '/in', HOME + '/state.json'
+SAYS, WAITING, IMAGE, TOLD = RUN + '/zenup.json', RUN + '/zen-waiting', RUN + '/zen-image', ROOT + '/run/privos-zenup/state'
+USER = 'privos-zen'
+OURS = ('distribution/policies.json', 'defaults/pref/autoconfig.js', 'privos.cfg')          # PrivOS's settings for the browser (stage2/93-browser.sh)
+NOT = ('updater', 'pingsender')                                           # (the same two that stage3/G-050-zen.sh takes out)
+KEEP = 2                                                                  # versions besides the image's
+DAY, HOUR = 86400, 3600
+ERRORS = ('no-net', 'busy', 'answer', 'damaged', 'room', 'start', 'settings', 'failed')
+
+
+class Stop(Exception):
+    """a word of ERRORS"""
+
+
+def run(*cmd):
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
+def read(path, most=1 << 20):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(most).decode('utf-8', 'replace')
+    except OSError:
+        return ''
+
+
+def raw(path, most=4096):
+    """a small file that the user without rights has written: a real file, nothing else"""
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, 'rb') as f:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                return f.read(most).decode('utf-8', 'replace')
+    return ''
+
+
+def write(path, text, mode=0o644):
+    with open(path + '.new', 'w') as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+
+
+def loaded():
+    with contextlib.suppress(ValueError):
+        o = json.loads(read(STATE) or '{}')
+        if isinstance(o, dict):
+            return o
+    return {}
+
+
+def version_of(folder):
+    """-> (its number, its name), or (0, '')"""
+    text = read(folder + '/application.ini', 65536)
+    v, b = re.search(r'^Version=([0-9][0-9A-Za-z.+-]{0,31})$', text, re.M), re.search(r'^BuildID=([0-9]{14})$', text, re.M)
+    return (int(b[1]), v[1]) if v and b and os.path.isfile(folder + '/zen-bin') else (0, '')
+
+
+def ready():
+    """{number: name} of the versions that are here besides the image's"""
+    out = {}
+    with contextlib.suppress(OSError):
+        for n in os.listdir(HOME):
+            if re.fullmatch(r'[0-9]{14}', n):
+                build, name = version_of(HOME + '/' + n)
+                if build == int(n):
+                    out[build] = name
+    return out
+
+
+def image():
+    """the version in the image: only `boot` can see it once another one lies over it, and leaves a note"""
+    m = re.fullmatch(r'([0-9]+) (\S*)\n', read(IMAGE))
+    return (int(m[1]), m[2]) if m else version_of(ZEN)
+
+
+def covered():
+    """does something lie over /usr/lib/zen?"""
+    return any(l.split()[4] == ZEN for l in read('/proc/self/mountinfo', 1 << 22).splitlines() if len(l.split()) > 4)
+
+
+def choose(st, own, others):
+    """the version to use -> its number: the newest one, or the one that somebody went back to, as long as nothing newer has come since"""
+    every = {own, *others}
+    back = st.get('back')
+    if isinstance(back, dict) and back.get('to') in every and type(back.get('from')) is int and max(every) <= back['from']:
+        return back['to']
+    return max(every)
+
+
+def running(asker=0):
+    """does a browser run, or is one about to start? asker: the process that asks: its own start does not count"""
+    mine = set()
+    while asker > 1:
+        mine.add(asker)
+        m = re.search(r'^PPid:\s*(\d+)', read('/proc/%d/status' % asker), re.M)
+        asker = int(m[1]) if m else 0
+    for p in os.listdir('/proc'):
+        if not p.isdigit():
+            continue
+        with contextlib.suppress(OSError):
+            if os.readlink('/proc/%s/exe' % p).startswith(ZEN + '/'):
+                return True
+        if int(p) not in mine and '/usr/bin/zen' in read('/proc/%s/cmdline' % p, 4096).split('\0')[:3]:
+            return True
+    return False
+
+
+def place(build):
+    """put this version in place (nothing may be running)"""
+    if version_of(ZEN)[0] == build:
+        return True
+    while covered():
+        if run('umount', ZEN).returncode and run('umount', '-l', ZEN).returncode:
+            return False
+    if build != version_of(ZEN)[0]:
+        run('mount', '--bind', '-o', 'ro,nosuid,nodev', '%s/%d' % (HOME, build), ZEN)
+    return version_of(ZEN)[0] == build
+
+
+def settle(st, asker=0):
+    """use the version that is to be used, now or as soon as no browser runs"""
+    want = choose(st, image()[0], ready())
+    if version_of(ZEN)[0] == want or not running(asker) and place(want):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(WAITING)
+    else:
+        write(WAITING, '%d\n' % want)
+
+
+def tidy(st):
+    """what nobody needs any more: versions that are not newer than the image's, and all but the last two"""
+    own, here, used = image()[0], ready(), version_of(ZEN)[0]
+    keep = {used, choose(st, own, here), *sorted((b for b in here if b > own), reverse=True)[:KEEP]}
+    for n in os.listdir(HOME):
+        path = HOME + '/' + n
+        if n not in ('in', 'state.json') and not (n.isdigit() and int(n) in keep and int(n) in here):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.unlink(path)
+
+
+def at_work():
+    """what a download that runs right now has said about itself"""
+    try:
+        with alone(wait=False):
+            return {}
+    except BlockingIOError:
+        pass
+    with contextlib.suppress(ValueError):
+        o = json.loads(read(SAYS) or '{}')
+        return {k: o[k] for k in ('job', 'next', 'have', 'size', 'speed') if k in o}
+    return {}
+
+
+def say(st, **more):
+    """what Settings > Updates shows; everybody may read it"""
+    own, here, now = image(), ready(), version_of(ZEN)
+    every = here | {own[0]: own[1]}
+    want = choose(st, own[0], here)
+    before = max((b for b in every if b < want), default=0)
+    left = max(every) if max(every) != want else 0                        # (went back from this one)
+    o = {'auto': st.get('auto', True) is True, 'image': own[1], 'version': now[1], 'build': now[0], 'waiting': every[want] if want != now[0] else '',
+         'before': every.get(before, ''), 'left': every.get(left, ''), 'since': st.get('since') if isinstance(st.get('since'), int) else 0,
+         'looked': st.get('looked', 0), 'error': st.get('error', ''), 'bad': st.get('bad', ''), 'why': (seen := st.get('seen', {}).get(st.get('bad'))) and isinstance(seen, list) and seen[0] or '',
+         'news': st.get('news', ''), 'job': '', 'next': '', 'have': 0, 'size': 0, 'speed': 0}
+    write(SAYS, json.dumps(o | more) + '\n')
+
+
+@contextlib.contextmanager
+def alone(wait=True):
+    os.makedirs(HOME, mode=0o755, exist_ok=True)
+    fd = os.open(RUN + '/zenup.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(fd)
+
+
+def change(what):
+    """state.json changes in one step: what(state)"""
+    with open(RUN + '/zenup-state.lock', 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        st = loaded()
+        what(st)
+        write(STATE, json.dumps(st, indent=1) + '\n', 0o600)
+    return st
+
+
+# ------------------------------------------------------------------------------------------------------------------ a new version
+def order(tag):
+    """1.27.1b < 1.28b < 1.28.1b"""
+    return [(1, int(x)) if x.isdigit() else (0, x) for x in re.findall(r'\d+|[a-z]+', tag.lower())]
+
+
+def told():
+    """numbers and known words that zenup-net has left (it is not trusted with more)"""
+    o = {}
+    with contextlib.suppress(ValueError):
+        o = json.loads(raw(TOLD) or '{}')
+    o = o if isinstance(o, dict) else {}
+    return {k: o[k] if type(o.get(k)) is int and 0 <= o[k] < 1 << 40 else 0 for k in ('have', 'size', 'speed')} | {'error': o['error'] if o.get('error') in ERRORS else ''}
+
+
+def helper(what, follow=None):
+    """zenup-net, in a unit of its own; follow(numbers) every second"""
+    unit = 'privos-zenup-%s.service' % what
+    p = subprocess.Popen(['systemctl', 'start', unit], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while True:
+        try:
+            if p.wait(1):
+                run('systemctl', 'reset-failed', unit)                    # (no connection is not a fault of this computer: `systemctl --failed` stays empty)
+                raise Stop(told()['error'] or 'failed')
+            return
+        except subprocess.TimeoutExpired:
+            if follow:
+                follow(told())
+
+
+def adopt(new):
+    """the unpacked tree becomes root's: files and folders only. Its owner has no process any more that could change it on the way"""
+    for what in ('look', 'get', 'unpack'):
+        run('systemctl', 'stop', 'privos-zenup-%s.service' % what)
+    fd = os.open(IN + '/tree', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.rename('zen', new, src_dir_fd=fd)
+    finally:
+        os.close(fd)
+    todo = [new]
+    while todo:
+        path = todo.pop()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            s = os.fstat(fd)
+            folder = stat.S_ISDIR(s.st_mode)
+            if not folder and not (stat.S_ISREG(s.st_mode) and s.st_nlink == 1):
+                raise Stop('answer')
+            os.fchown(fd, 0, 0)
+            os.fchmod(fd, 0o755 if folder or s.st_mode & 0o100 else 0o644)
+        finally:
+            os.close(fd)
+        if folder:
+            todo += [path + '/' + n for n in os.listdir(path)]
+    for n in NOT:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(new + '/' + n)
+    settings(new)
+
+
+def settings(folder):
+    """PrivOS's own settings for the browser, as they are in the version that is in place"""
+    for n in OURS:
+        with open(ZEN + '/' + n, 'rb') as f:
+            data = f.read()
+        if read(folder + '/' + n).encode() != data:
+            os.makedirs(os.path.dirname(folder + '/' + n), mode=0o755, exist_ok=True)
+            write(folder + '/' + n, data.decode())
+
+
+def fetch(st):
+    """-> the state after it. Raises Stop"""
+    import pwd
+    u = pwd.getpwnam(USER)
+    os.makedirs(IN, mode=0o755, exist_ok=True)
+    os.chown(IN, u.pw_uid, u.pw_gid)
+    say(st, job='look')
+    helper('look')
+    o = json.loads(raw(IN + '/release'))
+    tag, size = o['tag'], o['size'] or 0
+    if not (isinstance(tag, str) and re.fullmatch(r'[0-9][0-9A-Za-z.+-]{0,31}', tag) and type(size) is int):
+        raise Stop('answer')
+    st = change(lambda st: st.update(looked=int(time.time())))
+    seen = st.get('seen', {}).get(tag)
+    have = [image()[1], *ready().values()]
+    if isinstance(seen, int) or isinstance(seen, list) and seen[1] >= 3 or order(tag) <= max(map(order, have)):
+        return change(lambda st: st.update(error='', fails=0))
+    v = os.statvfs(HOME)
+    if v.f_bavail * v.f_frsize < (size or 130 << 20) * 5 + (300 << 20):              # (packed, unpacked, and a little for everybody else)
+        raise Stop('room')
+    helper('get', lambda n: say(st, job='get', next=tag, have=n['have'], size=n['size'] or size, speed=n['speed']))
+    say(st, job='check', next=tag)
+    helper('unpack')
+    new = HOME + '/new'
+    shutil.rmtree(new, ignore_errors=True)
+    try:
+        adopt(new)
+        build, name = version_of(new)
+        if not build or build <= max(image()[0], *ready(), 0):
+            raise Stop('answer')
+        if run('systemctl', 'start', 'privos-zenup-try.service').returncode:
+            code = run('systemctl', 'show', '-p', 'ExecMainStatus', '--value', 'privos-zenup-try.service').stdout.strip()
+            run('systemctl', 'reset-failed', 'privos-zenup-try.service')
+            raise Stop('settings' if code == '3' else 'start')
+        os.rename(new, '%s/%d' % (HOME, build))
+    except Stop as e:
+        why = str(e)
+        change(lambda st: st.update(bad=tag, seen=st.get('seen', {}) | {tag: [why, seen[1] + 1 if isinstance(seen, list) else 1]}))
+        raise
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+        shutil.rmtree(IN + '/tree', ignore_errors=True)
+    print('zenup: Zen %s (built %d, sha256 %s) is ready' % (name, build, o['sha256']), flush=True)
+    st = change(lambda st: st.update(error='', fails=0, bad='', news=name, since=int(time.time()), seen={t: b for t, b in st.get('seen', {}).items() if isinstance(b, int) and b in ready()} | {tag: build}))
+    settle(st)
+    tidy(st)
+    return st
+
+
+def now():
+    with contextlib.suppress(BlockingIOError), alone(wait=False):
+        st = loaded()
+        try:
+            st = fetch(st)
+        except (Stop, OSError, ValueError, KeyError, TypeError) as e:
+            why = str(e) if isinstance(e, Stop) else 'failed'
+            print('zenup: %s' % (e if isinstance(e, Stop) else repr(e)), file=sys.stderr, flush=True)
+            st = change(lambda st: st.update(error=why, fails=st.get('fails', 0) + 1, failed=int(time.time())))
+        say(st)
+
+
+def due(st, t):
+    """time to look: about once a day; after a failure an hour later, then two, four ... up to twelve"""
+    if st.get('auto', True) is not True or os.path.exists(RUN + '/private-active'):
+        return False
+    if os.path.exists(ROOT + '/etc/privos/live') and float(read('/proc/uptime').split()[0]) < HOUR:
+        return False                                                      # (this may be the stick from which somebody installs PrivOS right now)
+    number = lambda k: st[k] if type(st.get(k)) is int and 0 <= st[k] <= t + HOUR else 0            # (a clock that was wrong once must not stop it for years)
+    if number('fails'):
+        return t - number('failed') >= HOUR * min(12, 1 << min(8, number('fails') - 1))
+    return t - number('looked') >= DAY - 2 * HOUR + random.randrange(HOUR)
+
+
+# ------------------------------------------------------------------------------------------------------------------ the sockets
+def session(inp, out):
+    for line in inp:
+        try:
+            q = json.loads(line)
+            what = q['do']
+            if what == 'auto':
+                st = change(lambda st: st.update(auto=q['on'] is True))
+            elif what == 'look':
+                run('systemctl', 'start', '--no-block', 'privos-zenup-now.service')
+                st = loaded()
+            elif what in ('back', 'forward'):
+                own, here = image()[0], ready()
+
+                def turn(st):
+                    used, every = choose(st, own, here), {own, *here}
+                    before = max((b for b in every if b < used), default=0)
+                    if what == 'forward':
+                        st.pop('back', None)
+                    elif before:
+                        st['back'] = {'to': before, 'from': max(every)}
+                    st['since'] = int(time.time())
+                st = change(turn)
+                settle(st)
+            else:
+                raise KeyError
+            if what != 'look':
+                say(st, **at_work())
+            reply = {'ok': True}
+        except (ValueError, KeyError, TypeError):
+            reply = {'ok': False, 'error': 'what'}
+        except OSError as e:
+            print('zenup: %r' % e, file=sys.stderr, flush=True)
+            reply = {'ok': False, 'error': 'failed'}
+        out.write(json.dumps(reply) + '\n')
+        out.flush()
+
+
+def switch(conn):
+    """nothing is read from the one who asks: a browser is about to start, and this is the moment"""
+    pid = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+    if os.path.exists(WAITING):
+        st = loaded()
+        settle(st, pid)
+        say(st, **at_work())
+
+
+def boot():
+    os.makedirs(HOME, mode=0o755, exist_ok=True)
+    os.makedirs(RUN, mode=0o755, exist_ok=True)
+    st = loaded()
+    if not covered():
+        write(IMAGE, '%d %s\n' % version_of(ZEN))
+        for b in ready():
+            settings('%s/%d' % (HOME, b))                                 # (a new PrivOS may have brought new ones)
+    settle(st)
+    tidy(st)
+    say(st)
+
+
+def main():
+    what = sys.argv[1] if len(sys.argv) == 2 else ''
+    if what == 'boot':
+        boot()
+    elif what == 'due':
+        if due(loaded(), int(time.time())):
+            now()
+    elif what == 'now':
+        now()
+    elif what == 'session':
+        with socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM) as c, c.makefile('r', errors='replace') as inp, c.makefile('w') as out, contextlib.suppress(OSError):
+            session(inp, out)
+    elif what == 'switch':
+        with socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            switch(c)
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main()

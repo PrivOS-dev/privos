@@ -1,0 +1,77 @@
+#!/bin/sh
+# privos-shell - start the PrivOS shell (bar, notifications, launcher, lock screen, Settings) or send it a command
+#   privos-shell                    start the shell (the desktop session does this)
+#   privos-shell launcher           show / hide the application launcher
+#   privos-shell lock [--quiet]     lock the screen (--quiet: without the lock sound)
+#   privos-shell osd KIND PERCENT MUTED   show the volume / microphone / brightness bar (KIND: volume mic brightness; MUTED: true|false)
+#   privos-shell music play|next|previous|stop|show   the player that plays (the media keys do this); show: the music card
+#   privos-shell shot edit FILE     open the screenshot editor (taken FILE, hide: the card after a screenshot, see privos-screenshot)
+#   privos-shell power              show / hide the power menu (shut down, restart, log out, suspend)
+#   privos-shell settings [page]    open / close the Settings (page: display sound power appearance input notify privacy network language system shortcuts)
+#   privos-shell apps [page]        open / close the Apps window (page: discover installed updates downloads sources)
+#   privos-shell apps app ID        open the Apps window at the page of one app
+#   privos-shell files [PATH]       open / close the Files window (PATH: a folder, or a file whose folder is shown with the file chosen)
+#   privos-shell vault [page]       the vault in the Files window (page: files logins codes notes), lock: lock it
+#   privos-shell type               the card that types a login of the vault into the window in front
+#   privos-shell qr                 read the QR codes that are on the screen
+#   privos-shell phone [FOLDER]     photos and files from the phone (the window with the QR code)
+#   privos-shell send FILE...       a link to these files, over Tor (the window that hands them out)
+# The shell draws in software by default: a VM has no GPU, and OpenGL through llvmpipe costs about 100 MB more RAM.
+# QT_QUICK_BACKEND=rhi privos-shell   switches back to OpenGL.
+dir=${PRIVOS_SHELL_DIR:-/usr/share/privos/shell}   # a modified copy of the shell can be tried with this
+# (ipc --any-display: a caller without a display of its own - privos-lock-all runs as a service before the computer sleeps - must reach the shell too)
+# (--: without it quickshell takes a function called "show" for its own command "ipc show")
+tell() { exec quickshell -p "$dir" ipc --any-display call -- "$@"; }
+case "${1:-}" in
+  "")       cd "${HOME:-/}" 2>/dev/null || cd /
+            export QT_QUICK_BACKEND="${QT_QUICK_BACKEND:-software}"
+            # the time zone chosen in Settings > Language and time (only for the desktop: the machine itself stays on UTC)
+            tzf=${XDG_CONFIG_HOME:-$HOME/.config}/privos/timezone
+            if [ -r "$tzf" ]; then
+              read -r tz < "$tzf"
+              case "$tz" in ''|*[!A-Za-z0-9_/+-]*|*..*|/*) ;; *) [ -f "/usr/share/zoneinfo/$tz" ] && export TZ="$tz" ;; esac
+            fi
+            # the keys write the volume / brightness bar into this file (Osd.qml watches it): it has to exist before the shell starts
+            [ -n "${XDG_RUNTIME_DIR:-}" ] && : > "$XDG_RUNTIME_DIR/privos-osd" 2>/dev/null
+            exec quickshell -p "$dir" ;;
+  launcher) tell launcher toggle ;;
+  lock)     if [ "${2:-}" = "--quiet" ]; then tell lock lockQuiet; fi
+            tell lock lock ;;
+  music)    case "${2:-show}" in play|next|previous|stop|show) tell music "${2:-show}" ;; esac
+            echo "usage: privos-shell music play|next|previous|stop|show" >&2; exit 2 ;;
+  shot)     f=${3:-}; case "$f" in ""|/*) ;; *) f=$PWD/$f ;; esac
+            case "${2:-}" in
+              hide)       tell shot hide ;;
+              taken|edit) [ -z "$f" ] || tell shot "$2" "$f" ;;
+            esac
+            echo "usage: privos-shell shot edit FILE" >&2; exit 2 ;;
+  power)    tell power toggle ;;
+  osd)      tell osd show "${2:-volume}" "${3:-0}" "${4:-false}" ;;
+  settings) if [ -n "${2:-}" ]; then tell settings open "$2"; fi
+            tell settings toggle ;;
+  apps)     if [ "${2:-}" = app ] && [ -n "${3:-}" ]; then tell apps app "$3"; fi
+            if [ -n "${2:-}" ]; then tell apps open "$2"; fi
+            tell apps toggle ;;
+  files)    if [ -n "${2:-}" ]; then
+              case "$2" in /*) fpath=$2 ;; *) fpath=$PWD/$2 ;; esac       # always a full path (it also never looks like an option)
+              tell files open "$fpath"
+            fi
+            tell files toggle ;;
+  vault)    case "${2:-files}" in lock) tell vault lock ;; files|logins|codes|notes) tell vault open "${2:-files}" ;; esac
+            echo "usage: privos-shell vault [files|logins|codes|notes|lock]" >&2; exit 2 ;;
+  type|qr)  tell vault "$1" ;;
+  phone)    fpath=${2:-}; case "$fpath" in ""|/*) ;; *) fpath=$PWD/$fpath ;; esac
+            tell share phone "$fpath" ;;
+  send)     shift; list=
+            for f in "$@"; do
+              case "$f" in /*) ;; *) f=$PWD/$f ;; esac
+              case "$f" in *"
+"*) echo "privos-shell: a name with a line break cannot be sent" >&2; exit 1 ;; esac
+              [ -e "$f" ] || { echo "privos-shell: $f is not there" >&2; exit 1; }
+              list="$list$f
+"
+            done
+            [ -n "$list" ] || { echo "usage: privos-shell send FILE..." >&2; exit 2; }
+            tell share send "$list" ;;
+  *)        echo "usage: privos-shell [launcher|lock [--quiet]|power|music play|next|previous|stop|show|shot edit FILE|osd KIND PERCENT MUTED|settings [page]|apps [page]|files [path]|vault [page]|type|qr|phone [folder]|send FILE...]" >&2; exit 2 ;;
+esac

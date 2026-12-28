@@ -1,0 +1,21 @@
+#!/bin/sh
+# /usr/lib/privos/bin/flatpak: what the launcher entries of Flatpak apps start instead of /usr/bin/flatpak (FLATPAK_BINARY, set in privos-desktop: Flatpak
+# writes its name into the entries when it installs an app). So an app gets a group of its own (privos-run) no matter who starts it: the launcher,
+# a link, or another program over D-Bus.
+app=
+if [ "$1" = run ]; then
+  for a in "$@"; do
+    case $a in run|-*) ;; *) app=$a; break ;; esac
+  done
+fi
+case $app in
+  ''|"$PRIVOS_APP"|*/*)
+    unset PRIVOS_APP PRIVOS_NET PRIVOS_CPUS PRIVOS_CONNECTORS PRIVOS_DRAW FLATPAK_BINARY          # (nothing of an app's business)
+    if [ "$1" = run ] && [ -r /run/privos/spoof-apps ]; then      # "Hardware Spoof": the name of the graphics card. Flatpak apps do not see /etc/drirc
+      shift
+      while IFS= read -r v; do set -- "--env=$v" "$@"; done < /run/privos/spoof-apps
+      set -- run "$@"
+    fi
+    exec /usr/bin/flatpak "$@" ;;
+esac
+exec /usr/bin/privos-run "$app" -- "$0" "$@"

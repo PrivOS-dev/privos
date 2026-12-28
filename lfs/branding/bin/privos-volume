@@ -1,0 +1,77 @@
+#!/bin/bash
+# privos-volume - the volume and microphone keys of the keyboard, and what Settings > Sound needs
+#   privos-volume up | down            speaker volume +5 % / -5 % (never above 100 %); "up" also un-mutes
+#   privos-volume mute                 speakers mute on / off
+#   privos-volume mic-mute             microphone mute on / off (the key with the crossed-out microphone)
+#   privos-volume set PERCENT          speaker volume 0..100
+#   privos-volume set-mic PERCENT      microphone volume 0..100
+#   privos-volume get | mic            "PERCENT on|muted" of the speakers / of the microphone
+#   privos-volume devices sink|source  one line per device: ID, TAB, 1 if it is the default (else 0), TAB, name
+#   privos-volume default ID           make this device the default one
+# It talks to WirePlumber through wpctl. The keys show the volume bar (the shell watches $XDG_RUNTIME_DIR/privos-osd, so a held
+# key costs a file write and nothing else) and give a short feedback sound once per key press. Status 1: no sound server.
+step=${PRIVOS_VOLUME_STEP:-5}
+sink=@DEFAULT_AUDIO_SINK@
+src=@DEFAULT_AUDIO_SOURCE@
+rt=${XDG_RUNTIME_DIR:-/tmp}
+
+# wpctl get-volume prints "Volume: 0.45" or "Volume: 0.45 [MUTED]"  ->  "45 on" or "45 muted"
+state() {
+  wpctl get-volume "$1" 2>/dev/null | awk '/^Volume:/ { m = ($0 ~ /MUTED/) ? "muted" : "on"; printf "%d %s\n", $2 * 100 + 0.5, m; ok = 1 } END { exit ok ? 0 : 1 }'
+}
+osd() { printf '%s %s %s\n' "$1" "$2" "$3" > "$rt/privos-osd" 2>/dev/null; }
+# feedback sound: once per key press, not for every repeat of a held key
+tick() {
+  local now=${EPOCHREALTIME//[.,]/} last=0
+  [ -r "$rt/privos-volume.tick" ] && read -r last < "$rt/privos-volume.tick"
+  case $last in ''|*[!0-9]*) last=0 ;; esac
+  printf '%s\n' "$now" > "$rt/privos-volume.tick" 2>/dev/null
+  [ $((now - last)) -gt 400000 ] && privos-audio play audio-volume-change
+  return 0
+}
+percent() {   # a number 0..100 or nothing
+  case $1 in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 3 ] && [ "$1" -le 100 ]
+}
+fraction() { awk -v p="$1" 'BEGIN { printf "%.2f", p / 100 }'; }
+muted_word() { [ "${1#* }" = muted ] && echo true || echo false; }
+
+devices() {   # $1 = sink|source: ID TAB default TAB name, read from the tree that `wpctl status` prints
+  local want=Sinks:
+  [ "$1" = source ] && want=Sources:
+  wpctl status 2>/dev/null | awk -v want="$want" '
+    /^[A-Za-z]/ { audio = ($1 == "Audio"); sect = 0; next }
+    !audio { next }
+    index($0, "├─ ") || index($0, "└─ ") { sect = (index($0, want) > 0); next }
+    sect && match($0, /[0-9]+\. /) {
+      id = substr($0, RSTART, RLENGTH - 2)
+      star = (substr($0, 1, RSTART - 1) ~ /\*/) ? 1 : 0
+      name = substr($0, RSTART + RLENGTH)
+      sub(/[ \t]*\[[^]]*\][ \t]*$/, "", name)
+      sub(/[ \t]+$/, "", name)
+      if (name != "") printf "%s\t%s\t%s\n", id, star, name
+    }'
+}
+
+case "${1:-}" in
+  up)       wpctl set-mute "$sink" 0 2>/dev/null; wpctl set-volume -l 1.0 "$sink" "${step}%+" 2>/dev/null || exit 1
+            s=$(state "$sink") || exit 1; osd volume "${s% *}" false; tick ;;
+  down)     wpctl set-volume "$sink" "${step}%-" 2>/dev/null || exit 1
+            s=$(state "$sink") || exit 1; osd volume "${s% *}" "$(muted_word "$s")"; tick ;;
+  mute)     wpctl set-mute "$sink" toggle 2>/dev/null || exit 1
+            s=$(state "$sink") || exit 1; osd volume "${s% *}" "$(muted_word "$s")"; tick ;;
+  mic-mute) wpctl set-mute "$src" toggle 2>/dev/null || exit 1
+            s=$(state "$src") || exit 1
+            osd mic "${s% *}" "$(muted_word "$s")"
+            if [ "${s#* }" = muted ]; then privos-audio play microphone-off; else privos-audio play microphone-on; fi ;;
+  set)      percent "${2:-}" || { echo "usage: privos-volume set PERCENT (0..100)" >&2; exit 2; }
+            wpctl set-volume "$sink" "$(fraction "$2")" 2>/dev/null || exit 1 ;;
+  set-mic)  percent "${2:-}" || { echo "usage: privos-volume set-mic PERCENT (0..100)" >&2; exit 2; }
+            wpctl set-volume "$src" "$(fraction "$2")" 2>/dev/null || exit 1 ;;
+  get)      state "$sink" ;;
+  mic)      state "$src" ;;
+  devices)  case "${2:-}" in sink|source) devices "$2" ;; *) echo "usage: privos-volume devices sink|source" >&2; exit 2 ;; esac ;;
+  default)  case "${2:-}" in ''|*[!0-9]*) echo "usage: privos-volume default ID" >&2; exit 2 ;; esac
+            wpctl set-default "$2" 2>/dev/null || exit 1 ;;
+  *)        echo "usage: privos-volume up|down|mute|mic-mute|set N|set-mic N|get|mic|devices sink|source|default ID" >&2; exit 2 ;;
+esac

@@ -1,0 +1,24 @@
+# PrivOS: show the system summary (privos-fetch: fastfetch + logo) once per login or terminal window.
+# Sourced by /etc/profile (login shells, so also root) and by ~/.bashrc (terminal windows such as kitty).
+# It stays quiet in scripts, nested non-login shells, tmux, when the output is not a terminal, and when
+# ~/.config/privos/no-fetch exists (that file is the off switch).
+privos_fetch_hook() {
+  [ -n "${BASH_VERSION-}" ] || return 0
+  case $- in *i*) ;; *) return 0 ;; esac
+  [ -t 1 ] || return 0
+  [ -z "${PRIVOS_FETCH_DONE-}" ] || return 0
+  PRIVOS_FETCH_DONE=1                        # a plain shell variable: this shell only, so the login shell and the ~/.bashrc it reads do not both print
+  [ -z "${TMUX-}" ] || return 0
+  [ -e "$HOME/.config/privos/no-fetch" ] && return 0
+  command -v privos-fetch >/dev/null 2>&1 || return 0
+  # A login shell always shows it (tty login, ssh, `su -`: su starts the shell in place, so its parent can be a shell).
+  # Any other shell shows it only when it is not started from another shell (kitty window: yes, `bash` typed into a shell: no).
+  if ! shopt -q login_shell; then
+    local parent=
+    read -r parent < "/proc/$PPID/comm" 2>/dev/null || true
+    case $parent in bash|sh|dash|zsh|fish|script|tmux*|screen*) return 0 ;; esac
+  fi
+  privos-fetch
+}
+privos_fetch_hook
+unset -f privos_fetch_hook

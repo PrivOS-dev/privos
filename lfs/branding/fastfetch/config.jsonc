@@ -1,0 +1,40 @@
+// PrivOS: system summary with the logo as ASCII art (fastfetch). Shown after login and in every new terminal window.
+// This is the system-wide default; your own ~/.config/fastfetch/config.jsonc wins over it.
+// Run it by hand with `privos-fetch`; switch it off for good with `touch ~/.config/privos/no-fetch`.
+{
+  "logo": {
+    "type": "file",
+    "source": "/usr/share/privos/fastfetch/logo.txt",
+    "color": { "1": "#8c5cff", "2": "#ffffff", "3": "#9692ac", "4": "#d6ceee" },
+    "padding": { "top": 2, "left": 2, "right": 3 }
+  },
+  "display": {
+    "brightColor": false,
+    "separator": "",
+    "size": { "ndigits": 1 },
+    "color": { "keys": "37", "output": "97" },
+    "percent": { "type": 1, "color": { "green": "90", "yellow": "90", "red": "31" } }
+  },
+  "modules": [
+    "break",
+    { "type": "custom", "format": "{#90}┌─ {#1;97}SYSTEM {#90}──────────────────────────────" },
+    { "type": "os", "key": "{#90}│  {#37}os        ", "format": "{#97}{name} {version} {#90}(LFS 13.1)" },
+    { "type": "kernel", "key": "{#90}│  {#37}kernel    ", "format": "{#97}{release}" },
+    { "type": "wm", "key": "{#90}│  {#37}wm        ", "format": "{#97}{pretty-name} {version}" },
+    // not the "shell" module: under `su -` it reports su instead of the shell
+    { "type": "command", "key": "{#90}│  {#37}shell     ", "text": "bash -c 'echo bash ${BASH_VERSION%%(*}'", "format": "{#97}{result}" },
+    { "type": "terminal", "key": "{#90}│  {#37}terminal  ", "format": "{#97}{pretty-name} {version}" },
+    { "type": "uptime", "key": "{#90}│  {#37}uptime    ", "format": "{#97}{?days}{days}d {?}{hours}h {minutes}m" },
+    { "type": "custom", "format": "{#90}│" },
+    { "type": "custom", "format": "{#90}├─ {#1;97}HARDWARE {#90}────────────────────────────" },
+    { "type": "cpu", "key": "{#90}│  {#37}cpu       ", "format": "{#97}{name} {#90}({cores-logical})" },
+    { "type": "memory", "key": "{#90}│  {#37}memory    ", "format": "{#97}{used} / {total} {#90}({percentage})" },
+    { "type": "disk", "key": "{#90}│  {#37}disk      ", "folders": "/", "format": "{#97}{size-used} / {size-total} {#90}({size-percentage})" },
+    { "type": "custom", "format": "{#90}│" },
+    { "type": "custom", "format": "{#90}├─ {#1;97}PRIVACY {#90}─────────────────────────────" },
+    { "type": "command", "key": "{#90}│  {#37}network   ", "text": "m=$(cat /run/privos/mode 2>/dev/null); case $m in gateway) echo 'gateway (Tor VM)';; standalone) echo 'standalone (local Tor)';; *) echo \"${m:-unknown}\";; esac", "format": "{#97}{result}" },
+    { "type": "command", "key": "{#90}│  {#37}lockdown  ", "text": "sed 's/.*\\[\\(.*\\)\\].*/\\1/' /sys/kernel/security/lockdown 2>/dev/null", "format": "{#97}{result}" },
+    { "type": "custom", "format": "{#90}└───────────────────────────────────────" },
+    { "type": "colors", "symbol": "block", "paddingLeft": 3 }
+  ]
+}

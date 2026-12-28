@@ -1,0 +1,63 @@
+#!/bin/bash
+# privos-lang - show or change the PrivOS language (English / Deutsch)
+. /usr/lib/privos/i18n.sh
+
+declare -A NAME=([en]=English [de]=Deutsch) LOC=([en]=en_US.UTF-8 [de]=de_DE.UTF-8)
+
+usage() {
+  _e 'Usage:'
+  printf '  privos-lang                    %s\n' "$(_ 'show the current language')"
+  printf '  privos-lang en | de            %s\n' "$(_ 'set your language')"
+  printf '  privos-lang --default en | de  %s\n' "$(_ 'set the system default (root only)')"
+}
+
+# short code for a language name or locale, e.g. "Deutsch" or "de_DE.UTF-8" -> de
+code_of() {
+  case "$1" in
+    en|EN|en_*|english|English) echo en ;;
+    de|DE|de_*|deutsch|Deutsch|german|German) echo de ;;
+    *) return 1 ;;
+  esac
+}
+
+# write LANG=... into a locale.conf-style file, keeping its other lines
+write_lang() {
+  local file=$1 code=$2 tmp
+  mkdir -p "$(dirname "$file")"
+  tmp=$(mktemp "$file.XXXXXX")
+  { if [ -f "$file" ]; then grep -v '^LANG=' "$file" || true; fi; echo "LANG=${LOC[$code]}"; } > "$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$file"
+}
+
+check_installed() {
+  local dir=/usr/lib/locale/${LOC[$1]/.UTF-8/.utf8}
+  [ -d "$dir" ] && return 0
+  _fe 'The locale ${loc} is not installed.' >&2
+  return 1
+}
+
+case "${1:-}" in
+  "")
+    code=$(code_of "${LANG:-}" 2>/dev/null || echo en); name=${NAME[$code]}; loc=${LOC[$code]}
+    _fe 'Current language: $name ($loc)'
+    _e 'Available languages: en (English), de (Deutsch)'
+    ;;
+  -h|--help) usage ;;
+  --default)
+    code=$(code_of "${2:-}") || { usage >&2; exit 2; }
+    if [ "$(id -u)" != 0 ]; then
+      _e 'Only root can change the system default language.' >&2
+      exit 1
+    fi
+    loc=${LOC[$code]}; check_installed "$code" || exit 1
+    write_lang /etc/locale.conf "$code"; name=${NAME[$code]}
+    _fe 'System default language set to $name. Accounts without a personal choice use it from their next login.'
+    ;;
+  *)
+    code=$(code_of "$1") || { usage >&2; exit 2; }
+    loc=${LOC[$code]}; check_installed "$code" || exit 1
+    write_lang "$HOME/.config/locale.conf" "$code"; name=${NAME[$code]}
+    _fe 'Language set to $name. It applies at your next login (or run: exec bash -l).'
+    ;;
+esac

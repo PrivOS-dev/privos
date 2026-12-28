@@ -1,0 +1,27 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Zen Browser
+GenericName=Web Browser
+GenericName[de]=Webbrowser
+Comment=Browse the web (Zen, not the Tor Browser)
+Comment[de]=Im Web surfen (Zen, nicht der Tor Browser)
+Exec=zen %u
+Icon=zen
+Terminal=false
+StartupNotify=true
+StartupWMClass=zen
+Categories=Network;WebBrowser;
+Keywords=web;browser;internet;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+Actions=new-window;new-private-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[de]=Neues Fenster
+Exec=zen --new-window %u
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Name[de]=Neues privates Fenster
+Exec=zen --private-window %u

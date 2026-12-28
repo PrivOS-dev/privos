@@ -1,0 +1,4 @@
+# Fingerprint of the Flathub repository signing key that flathub.flatpakrepo carries (RSA 4096, created 2017-06-16, expires 2027-06-14).
+# privos-flatpak adds Flathub only when the key inside the repository file has exactly this fingerprint. A new key (Flathub has to
+# replace this one before it expires) needs a new PrivOS release or an explicit trust step: privos-flatpak add-remote ... --fingerprint ...
+6E5C05D979C76DAF93C081354184DD4D907A7CAE

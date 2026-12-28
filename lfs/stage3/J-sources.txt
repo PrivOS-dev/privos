@@ -1,0 +1,7 @@
+SPIRV-Headers-vulkan-sdk-1.4.370.0.tar.gz https://github.com/KhronosGroup/SPIRV-Headers/archive/vulkan-sdk-1.4.370.0/SPIRV-Headers-vulkan-sdk-1.4.370.0.tar.gz
+SPIRV-Tools-vulkan-sdk-1.4.370.0.tar.gz https://github.com/KhronosGroup/SPIRV-Tools/archive/vulkan-sdk-1.4.370.0/SPIRV-Tools-vulkan-sdk-1.4.370.0.tar.gz
+SPIRV-LLVM-Translator-23.1.4.tar.gz https://github.com/KhronosGroup/SPIRV-LLVM-Translator/archive/v23.1.4/SPIRV-LLVM-Translator-23.1.4.tar.gz
+Vulkan-Headers-vulkan-sdk-1.4.370.0.tar.gz https://github.com/KhronosGroup/Vulkan-Headers/archive/vulkan-sdk-1.4.370.0/Vulkan-Headers-vulkan-sdk-1.4.370.0.tar.gz
+Vulkan-Loader-vulkan-sdk-1.4.370.0.tar.gz https://github.com/KhronosGroup/Vulkan-Loader/archive/vulkan-sdk-1.4.370.0/Vulkan-Loader-vulkan-sdk-1.4.370.0.tar.gz
+rust-bindgen-0.73.2.tar.gz https://github.com/rust-lang/rust-bindgen/archive/refs/tags/v0.73.2/rust-bindgen-0.73.2.tar.gz
+cbindgen-0.29.4-ubuntu22.04 https://github.com/mozilla/cbindgen/releases/download/0.29.4/cbindgen-ubuntu22.04

@@ -1,0 +1,2 @@
+/* PrivOS: the same for the browser's own pages (settings, add-ons, error pages). chrome/userContent.css in the profile fetches this file. */
+@import url("pages.css") -moz-pref("privos.look") and ((-moz-pref("zen.view.window.scheme", 0)) or ((-moz-pref("zen.view.window.scheme", 2)) and (-moz-system-dark-theme)));

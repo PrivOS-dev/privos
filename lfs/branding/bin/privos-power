@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -I
+"""privos-power - shut down, restart or suspend the computer, or set what closing the laptop lid does.
+
+    privos-power poweroff | reboot | suspend
+    privos-power lid suspend | lid ignore
+
+The request goes to /run/privos/power.sock, a systemd socket that only the group "power" can reach (the desktop user is in it); a root
+handler does the work, because PrivOS has no polkit and a normal user may not call systemctl for this. The power menu of the shell
+and the laptop keys use the same socket. Suspend locks the screens first (privos-sleep-lock.service)."""
+import socket
+import sys
+
+SOCK = '/run/privos/power.sock'
+COMMANDS = ('poweroff', 'reboot', 'suspend', 'lid suspend', 'lid ignore')
+
+
+def main(argv):
+    cmd = ' '.join(argv)
+    if cmd not in COMMANDS:
+        print(__doc__.split('\n\n')[0], file=sys.stderr)
+        return 2
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(8)
+    try:
+        s.connect(SOCK)
+        s.sendall((cmd + '\n').encode())
+        s.shutdown(socket.SHUT_WR)
+        s.recv(1)                       # the handler closes the connection when it is done with the line
+    except socket.timeout:
+        pass
+    except OSError as e:
+        print('privos-power: cannot reach %s: %s (the user must be in the group "power")' % (SOCK, e), file=sys.stderr)
+        return 1
+    finally:
+        s.close()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

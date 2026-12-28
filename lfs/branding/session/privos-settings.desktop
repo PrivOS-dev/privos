@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[de]=Einstellungen
+GenericName=PrivOS Settings
+GenericName[de]=PrivOS-Einstellungen
+Comment=Displays, keyboard, appearance, privacy, language and more
+Comment[de]=Bildschirme, Tastatur, Aussehen, Datenschutz, Sprache und mehr
+Exec=privos-shell settings
+Icon=privos-settings
+Terminal=false
+Categories=Settings;
+Keywords=display;monitor;screen;keyboard;mouse;wallpaper;language;

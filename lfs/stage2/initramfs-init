@@ -1,0 +1,135 @@
+#!/usr/bin/bash
+# PrivOS initramfs: /init. Runs once, finds the root filesystem, unlocks it when it is encrypted, mounts it and
+# hands over to systemd (switch_root). Everything a machine needs to reach its disk (NVMe, SATA, USB, SD/eMMC, ext4,
+# dm-crypt) is built into the kernel; the modules in this initramfs are the rarer controllers (RAID/SCSI cards,
+# VirtIO-SCSI, Hyper-V storage, other filesystems) and are loaded by their hardware aliases.
+#
+# Kernel command line understood here:
+#   root=UUID=... | LABEL=... | PARTUUID=... | PARTLABEL=... | /dev/...     the root filesystem (required)
+#   rootfstype=  rootflags=  ro | rw  rootdelay=SECONDS (how long to wait for slow devices, default 30)
+#   init=/path                                         (default /sbin/init)
+#   rd.luks.uuid=UUID  rd.luks.name=NAME               root is inside this LUKS container (opened as /dev/mapper/NAME)
+#   rd.keymap=NAME  rd.lang=en|de                      the keyboard layout and the language for the question that opens it
+#   privos.build=NUMBER                                the version whose /usr and /etc are used (privos-update)
+#   rd.shell   open a shell before mounting the root     rd.debug   trace this script
+
+export PATH=/usr/bin:/usr/sbin
+mount -t proc -o nosuid,noexec,nodev proc /proc
+mount -t sysfs -o nosuid,noexec,nodev sysfs /sys
+mount -t devtmpfs -o mode=0755,nosuid devtmpfs /dev
+mkdir -p /dev/pts /dev/shm /run /newroot
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+# the kernel passes unknown "key=value" words of the command line on as environment variables: start clean
+unset root rootfstype rootflags init
+
+root=; rootfstype=; rootflags=; rootdelay=30; init=/sbin/init; mode=ro
+luks_uuid=; luks_name=privos-root; keymap=; lang=en; want_shell=0; build=
+for w in $(cat /proc/cmdline); do
+  case $w in
+    root=*)        root=${w#root=} ;;
+    rootfstype=*)  rootfstype=${w#rootfstype=} ;;
+    rootflags=*)   rootflags=${w#rootflags=} ;;
+    rootdelay=*)   rootdelay=${w#rootdelay=} ;;
+    init=*)        init=${w#init=} ;;
+    ro)            mode=ro ;;
+    rw)            mode=rw ;;
+    rd.luks.uuid=*) luks_uuid=${w#rd.luks.uuid=} ;;
+    rd.luks.name=*) luks_name=${w#rd.luks.name=} ;;
+    rd.keymap=*)    keymap=${w#rd.keymap=} ;;
+    rd.lang=*)      lang=${w#rd.lang=} ;;
+    privos.build=*) build=${w#privos.build=} ;;
+    rd.shell)      want_shell=1 ;;
+    rd.debug)      set -x ;;
+  esac
+done
+case $rootdelay in ''|*[!0-9]*) rootdelay=30 ;; esac
+
+rescue() {   # a shell on the console; leaving it tries again
+  echo
+  echo "PrivOS initramfs: $*"
+  echo "  disks the kernel sees:"; sed 's/^/    /' /proc/partitions
+  echo "  filesystems found:"; blkid 2>/dev/null | sed 's/^/    /'
+  echo "  Fix the problem and type 'exit' to try again."
+  echo
+  setsid -c bash </dev/console >/dev/console 2>&1
+}
+
+coldplug() {   # load the drivers for hardware that is already there (modules in this initramfs only)
+  find /sys/devices -name modalias -type f -print0 2>/dev/null | xargs -0 cat 2>/dev/null | sort -u \
+    | xargs modprobe -a -b -q 2>/dev/null
+  return 0
+}
+
+find_dev() {   # UUID=... LABEL=... PARTUUID=... PARTLABEL=... /dev/... -> device node on stdout
+  case $1 in
+    /dev/*) [ -b "$1" ] && echo "$1" ;;
+    ?*=*)   blkid -c /dev/null -t "$1" -o device 2>/dev/null | head -n 1 ;;
+  esac
+}
+
+wait_dev() {   # wait_dev SPEC -> device node, waiting up to rootdelay seconds
+  local n=0 dev
+  while :; do
+    dev=$(find_dev "$1")
+    [ -n "$dev" ] && { echo "$dev"; return 0; }
+    n=$((n + 1))
+    [ $n -ge $((rootdelay * 2)) ] && return 1
+    [ $n -eq 3 ] && echo "PrivOS: waiting for $1 ..." >&2
+    [ $((n % 6)) -eq 0 ] && coldplug
+    sleep 0.5
+  done
+}
+
+# @USE_BUILD@   (55-initramfs.sh puts branding/update/use-build.sh here)
+
+# There can be two versions of PrivOS on this disk: take the /usr and the /etc of the one that the boot menu has chosen. Only then is it time to
+# look whether there is something to start: the version that is in place now may be a new one that was too broken to start.
+startable() {
+  use_build /newroot "$build" || echo "PrivOS: version $build cannot be put in place, starting what is there"
+  [ -x "/newroot$init" ]
+}
+
+[ -z "$root" ] && rescue "no root= on the kernel command line"
+coldplug
+case $keymap in
+  ''|*[!A-Za-z0-9_.-]*) ;;
+  *) privos-unlock --keymap "/usr/lib/privos/initramfs/keymaps/$keymap.bmap" 2>/dev/null ;;
+esac
+[ $want_shell = 1 ] && rescue "rd.shell was given"
+
+while :; do
+  startable && break                        # already mounted (by hand, from the rescue shell)
+  dev=
+  if [ -n "$luks_uuid" ]; then
+    if ! command -v cryptsetup >/dev/null; then
+      rescue "the root is encrypted but this initramfs has no cryptsetup"; continue
+    fi
+    luks=$(wait_dev "UUID=$luks_uuid") || { rescue "LUKS container $luks_uuid not found"; continue; }
+    if [ ! -e "/dev/mapper/$luks_name" ]; then
+      ( while sleep 2; do coldplug; done ) &             # a keyboard or a stick that is found a moment later may need a driver, too
+      plug=$!
+      command -v privos-unlock >/dev/null && privos-unlock --lang "$lang" "$luks" "$luks_name" </dev/console >/dev/console 2>&1
+      tries=0
+      until [ -e "/dev/mapper/$luks_name" ] || cryptsetup open --allow-discards "$luks" "$luks_name" </dev/console >/dev/console 2>&1; do
+        tries=$((tries + 1)); [ $tries -ge 3 ] && break
+      done
+      kill $plug 2>/dev/null
+    fi
+    [ -e "/dev/mapper/$luks_name" ] || { rescue "the encrypted root was not unlocked"; continue; }
+    dev=/dev/mapper/$luks_name
+  else
+    dev=$(wait_dev "$root") || { rescue "root device $root not found after ${rootdelay}s"; continue; }
+  fi
+  if mount ${rootfstype:+-t "$rootfstype"} -o "$mode${rootflags:+,$rootflags}" "$dev" /newroot; then
+    startable && break
+    umount /newroot 2>/dev/null
+    rescue "$dev has no $init"
+  else
+    rescue "mounting $dev on /newroot failed"
+  fi
+done
+
+# /proc /sys /dev /run are moved over by switch_root
+exec switch_root /newroot "$init"
+rescue "switch_root failed"
+exec bash

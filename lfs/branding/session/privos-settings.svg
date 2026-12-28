@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8e909e"/>
+      <stop offset="1" stop-color="#4a4b56"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" ry="28" fill="url(#tile)"/>
+  <path d="M 57.97 35.63 L 59.17 27.32 L 68.83 27.32 L 70.03 35.63 L 79.79 39.68 L 86.52 34.65 L 93.35 41.48 L 88.32 48.21 L 92.37 57.97 L 100.68 59.17 L 100.68 68.83 L 92.37 70.03 L 88.32 79.79 L 93.35 86.52 L 86.52 93.35 L 79.79 88.32 L 70.03 92.37 L 68.83 100.68 L 59.17 100.68 L 57.97 92.37 L 48.21 88.32 L 41.48 93.35 L 34.65 86.52 L 39.68 79.79 L 35.63 70.03 L 27.32 68.83 L 27.32 59.17 L 35.63 57.97 L 39.68 48.21 L 34.65 41.48 L 41.48 34.65 L 48.21 39.68 Z M 52.50 64.00 a 11.50 11.50 0 1 0 23.00 0 a 11.50 11.50 0 1 0 -23.00 0 Z" fill="#f4f4f7" fill-rule="evenodd"/>
+</svg>

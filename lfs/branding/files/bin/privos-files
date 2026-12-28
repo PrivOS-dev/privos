@@ -1,0 +1,14 @@
+#!/usr/bin/python3 -I
+# privos-files: see /usr/lib/privos/files/privos_files/cli.py (docs/FILES.md)
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+for d in ("/usr/lib/privos/files", os.path.dirname(here)):       # the installed place first, then a checkout (branding/files)
+    if os.path.isdir(os.path.join(d, "privos_files")):
+        sys.path.insert(0, d)
+        break
+sys.dont_write_bytecode = True
+from privos_files.cli import main
+
+sys.exit(main())

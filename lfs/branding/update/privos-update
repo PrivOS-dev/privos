@@ -1,0 +1,1127 @@
+#!/usr/bin/python3 -I
+"""privos-update: put a newer PrivOS over this one. Accounts, files and settings stay, and the old version stays as a way back.
+
+    privos-update                     which version runs, and which one waits
+    privos-update check               is there a newer version? (asks through Tor; nothing is ever asked by itself)
+    privos-update get                 download it (through Tor; goes on where it stopped)
+    privos-update install             install what was downloaded
+    privos-update install FILE        FILE: privos-....update or privos-....img of a release, or a stick or disk with the image on it
+        --sha256 HEX                  the checksum that the file must have (without it: UPDATE and UPDATE.sig, or SHA256SUMS, next to it)
+        --unchecked                   there is no checksum (a stick, a build of your own): take it as it is
+        --older                       allow a version that is older than this one
+    privos-update back                start the other version next time
+    privos-update clean               delete the other version: frees its space, and then there is no way back
+
+How it works, and what happens when the power goes in the middle: lfs/branding/update/DESIGN.md in the source."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+EPOCH, ETC_ID, ETC_LIST = 'share/privos/build-epoch', 'privos/build', 'share/privos/etc.list'
+TEMPLATE = 'usr/lib/privos/install/grub.cfg.in'
+GENERATED = ('ld.so.cache', 'udev/hwdb.bin', ETC_ID)      # belong to the files of a version: always those of the new one
+THE_DISK = ('fstab', 'crypttab')                           # belong to this disk and to no version
+UNITS = 'etc/systemd/system/'
+SERVICES = ('privos-update.service', 'privos-update-keep.service', 'privos-update-keep.path')
+TOOL = ('usr/lib/privos/initramfs/init', 'usr/sbin/privos-mkinitramfs', *(UNITS + d + n for d in ('', 'multi-user.target.wants/') for n in SERVICES), 'usr/sbin/privos-update')
+ACCOUNTS = ('passwd', 'group', 'shadow', 'gshadow')
+SPARE = 300 << 20                                         # so much has to stay free on the disk
+KEY = '/usr/share/privos/release.pem'                     # the public half of the key that signs releases
+SOURCE = ('/etc/privos/update.conf', '/usr/share/privos/update.conf')      # SOURCE=https://.../releases: where they are
+STATE = '/var/lib/privos-update'                          # root's: `offer`, the newest description with a good signature. in/: where the download arrives
+FETCH = 'privos-update-fetch@%s.service'                  # the only part that speaks to the network (fetch.py), with no rights
+TOLD = '/run/privos-update/state'                         # what it says: how far it is, or what went wrong
+SOCKET = '/run/privos/update.sock'
+
+
+class Stop(Exception):
+    """a reason to stop, in words for the person at the keyboard (and a code, where Settings has its own words for it)"""
+
+    def __init__(self, text, code=''):
+        super().__init__(text)
+        self.code = code
+
+
+def run(*cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise Stop('%s: %s' % (cmd[0], (r.stderr or r.stdout).strip()[-300:] or 'exit %d' % r.returncode))
+    return r.stdout
+
+
+def read(path, default=''):
+    try:
+        with open(path, encoding='utf-8', errors='surrogateescape') as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def number(path):
+    n = read(path).strip()
+    return n if re.fullmatch(r'[0-9]{1,12}', n) else ''
+
+
+def write(path, data, mode=0o644):
+    """the whole file or the old one, also when the power goes"""
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data if isinstance(data, bytes) else data.encode('utf-8', 'surrogateescape'))
+        f.flush()
+        os.fchmod(f.fileno(), mode)
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    d = os.open(os.path.dirname(path), os.O_RDONLY)
+    os.fsync(d)
+    os.close(d)
+
+
+def somebody_is_logged_in():
+    try:
+        with open('/run/utmp', 'rb') as f:
+            data = f.read()
+    except OSError:
+        return False
+    return any(struct.unpack_from('<h', data, i)[0] == 7 for i in range(0, len(data) - 383, 384))      # USER_PROCESS
+
+
+def when(build):
+    return time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(int(build))) if build else 'unknown'
+
+
+# ---------------------------------------------------------------------------------------------------------------- copying
+def attributes(path):
+    try:
+        return {k: os.getxattr(path, k, follow_symlinks=False) for k in os.listxattr(path, follow_symlinks=False)}
+    except OSError:
+        return {}
+
+
+def alike(src, s, twin):
+    """can `twin` be the same file? Its time counts too, because some things go by it (a .py and its .pyc), but not for a program or a
+    library: building an image writes those anew (strip)"""
+    try:
+        t = os.lstat(twin)
+        if not stat.S_ISREG(t.st_mode) or (s.st_size, s.st_mode, s.st_uid, s.st_gid) != (t.st_size, t.st_mode, t.st_uid, t.st_gid):
+            return False
+        if int(s.st_mtime) == int(t.st_mtime):
+            return True
+        with open(src, 'rb') as f:
+            return f.read(4) == b'\x7fELF'
+    except OSError:
+        return False
+
+
+def same_bytes(a, b):
+    with open(a, 'rb', buffering=0) as f, open(b, 'rb', buffering=0) as g:
+        while True:
+            x, y = f.read(1 << 20), g.read(1 << 20)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def copy_node(src, dst, twin=None, links=None):
+    """one file, link or (empty) folder with everything it has. A file that is the same in `twin` becomes another name of that one"""
+    s = os.lstat(src)
+    if stat.S_ISDIR(s.st_mode):
+        os.mkdir(dst, 0o700)
+    elif stat.S_ISLNK(s.st_mode):
+        os.symlink(os.readlink(src), dst)
+        os.lchown(dst, s.st_uid, s.st_gid)
+        os.utime(dst, ns=(s.st_atime_ns, s.st_mtime_ns), follow_symlinks=False)
+        return s
+    elif stat.S_ISREG(s.st_mode):
+        key = (s.st_dev, s.st_ino)
+        if links is not None and s.st_nlink > 1 and key in links:
+            os.link(links[key], dst)
+            return s
+        if twin:
+            with contextlib.suppress(OSError):
+                if alike(src, s, twin) and attributes(src) == attributes(twin) and same_bytes(src, twin):
+                    os.link(twin, dst)
+                    if links is not None and s.st_nlink > 1:
+                        links[key] = dst
+                    return s
+        with open(src, 'rb') as f, open(dst, 'xb') as g:
+            shutil.copyfileobj(f, g, 1 << 20)
+        if links is not None and s.st_nlink > 1:
+            links[key] = dst
+    else:
+        raise Stop('%s is neither a file, a link nor a folder' % src)
+    finish(src, dst, s)
+    return s
+
+
+def finish(src, dst, s):
+    os.lchown(dst, s.st_uid, s.st_gid)
+    os.chmod(dst, stat.S_IMODE(s.st_mode))
+    for k, v in attributes(src).items():
+        os.setxattr(dst, k, v)
+    os.utime(dst, ns=(s.st_atime_ns, s.st_mtime_ns))
+
+
+def copy_tree(src, dst, twin=None, skip=(), tick=lambda n: None, links=None, rel=''):
+    links = {} if links is None else links
+    s = copy_node(src, dst)
+    for e in sorted(os.scandir(src), key=lambda e: e.name):
+        r = rel + e.name
+        if r in skip:
+            continue
+        a, b, t = e.path, os.path.join(dst, e.name), os.path.join(twin, e.name) if twin else None
+        if e.is_dir(follow_symlinks=False):
+            copy_tree(a, b, t, skip, tick, links, r + '/')
+        else:
+            tick(copy_node(a, b, t, links).st_size)
+    finish(src, dst, s)                                    # the time of the folder, after its files
+
+
+def room_needed(src, twin, skip=(), rel=''):
+    n = 0
+    for e in os.scandir(src):
+        r, t = rel + e.name, os.path.join(twin, e.name)
+        if r in skip:
+            continue
+        if e.is_dir(follow_symlinks=False):
+            n += 4096 + room_needed(e.path, t, skip, r + '/')
+        elif e.is_file(follow_symlinks=False):
+            s = e.stat(follow_symlinks=False)
+            if not alike(e.path, s, t):
+                n += (s.st_size + 4095) // 4096 * 4096
+    return n
+
+
+# --------------------------------------------------------------------------------------------------------------- settings
+def look(path):
+    """what counts about a file of /etc: (kind, mode, owner, group, checksum); None: it is not there"""
+    try:
+        s = os.lstat(path)
+    except OSError:
+        return None
+    h = '-'
+    if stat.S_ISREG(s.st_mode):
+        kind = 'f'
+        with open(path, 'rb') as f:
+            h = hashlib.sha256(f.read()).hexdigest()
+    elif stat.S_ISLNK(s.st_mode):
+        return ('l', '777', '0', '0', hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
+    elif stat.S_ISDIR(s.st_mode):
+        kind = 'd'
+    else:
+        return None
+    return (kind, '%o' % stat.S_IMODE(s.st_mode), str(s.st_uid), str(s.st_gid), h)
+
+
+def listing(etc):
+    out = {}
+    for top, dirs, files in os.walk(etc):
+        for name in dirs + files:
+            p = os.path.join(top, name)
+            what = look(p)
+            if what:
+                out[os.path.relpath(p, etc)] = what
+    return out
+
+
+def as_text(lst):
+    return ''.join('%s %s\n' % (' '.join(v), k) for k, v in sorted(lst.items()))
+
+
+def from_text(text):
+    out = {}
+    for line in text.splitlines():
+        part = line.split(' ', 5)
+        if len(part) == 6:
+            out[part[5]] = tuple(part[:5])
+    return out
+
+
+def merge_accounts(cur, new):
+    """nothing of the user's goes; accounts that only the new version has are added -> ({file: text}, remarks)"""
+    have = {n: [l.split(':') for l in read(os.path.join(cur, n)).splitlines() if l] for n in ACCOUNTS}
+    come = {n: [l.split(':') for l in read(os.path.join(new, n)).splitlines() if l] for n in ACCOUNTS}
+    remarks = []
+    for main, secret in (('passwd', 'shadow'), ('group', 'gshadow')):
+        names, ids = {r[0] for r in have[main]}, {r[2] for r in have[main]}
+        for r in come[main]:
+            if r[0] in names:
+                if main == 'group' and len(r) > 3:         # a group that the new version puts somebody into
+                    for own in have[main]:
+                        if own[0] == r[0]:
+                            who = [x for x in own[3].split(',') if x]
+                            own[3] = ','.join(who + [x for x in r[3].split(',') if x and x not in who])
+            elif r[2] in ids:
+                remarks.append('the system account "%s" is not added: its number %s is taken' % (r[0], r[2]))
+            else:
+                have[main].append(r)
+                have[secret] += [x for x in come[secret] if x[0] == r[0] and x[0] not in {y[0] for y in have[secret]}]
+    return {n: ''.join(':'.join(r) + '\n' for r in have[n]) for n in ACCOUNTS}, remarks
+
+
+def merge_etc(old, cur, new, out):
+    """/etc of the new version with what was changed in the old one. old: the list of the old version ({}: unknown) -> remarks"""
+    a, b = listing(cur), listing(new)
+    take, both = {}, []
+    for p in set(a) | set(b):
+        o, c, n = old.get(p), a.get(p), b.get(p)
+        if p in GENERATED and n:
+            take[p] = (new, p)
+        elif p in THE_DISK and c:
+            take[p] = (cur, p)
+        elif c is None:
+            if o is None:
+                take[p] = (new, p)                         # new in this version (else: somebody deleted it)
+        elif n is None:
+            if o != c:
+                take[p] = (cur, p)                         # not a file of the old version, or changed
+        elif c == n or c == o:
+            take[p] = (new, p)
+        else:
+            take[p] = (cur, p)
+            if o != n and p.removesuffix('-') not in ACCOUNTS:       # (passwd-, shadow- ...: the ones before the last change, of the user's too)
+                both.append(p)
+    for p in both:
+        if b[p][0] != 'd':
+            take[p + '.privos-new'] = (new, p)
+    copy_node(cur, out)
+    for p in sorted(take, key=lambda p: p.split('/')):
+        parent = os.path.dirname(p)
+        gap = []
+        while parent and not os.path.isdir(os.path.join(out, parent)):      # a folder that would go, but something in it stays
+            gap.append(parent)
+            parent = os.path.dirname(parent)
+        for d in reversed(gap):
+            copy_node(os.path.join(cur if os.path.isdir(os.path.join(cur, d)) else new, d), os.path.join(out, d))
+        if not (take[p][0] and os.path.isdir(os.path.join(out, p)) and not os.path.islink(os.path.join(out, p))):
+            tree, name = take[p]
+            copy_node(os.path.join(tree, name), os.path.join(out, p))
+    texts, remarks = merge_accounts(cur, new)
+    for n, text in texts.items():
+        if text and os.path.exists(os.path.join(out, n)):
+            write(os.path.join(out, n), text, stat.S_IMODE(os.lstat(os.path.join(cur, n)).st_mode))
+            s = os.lstat(os.path.join(cur, n))
+            os.chown(os.path.join(out, n), s.st_uid, s.st_gid)
+    return ['%s: your version stays; the new one is next to it as %s.privos-new' % ('/etc/' + p, os.path.basename(p)) for p in sorted(both) if b[p][0] != 'd'] + remarks
+
+
+def update_home(home, mine, theirs):
+    """mine, theirs: {name: (bytes, mode)}, what this and the other version put into a new home folder"""
+    for name in sorted(set(mine) | set(theirs)):
+        p = os.path.join(home, name)
+        try:
+            if os.path.islink(p):
+                continue
+            if not os.path.exists(p):
+                if name not in theirs:
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    write(p, *mine[name])
+                continue
+            with open(p, 'rb') as f:
+                own = f.read()
+            if name in theirs and own == theirs[name][0]:
+                if name not in mine:
+                    os.unlink(p)
+                elif own != mine[name][0]:
+                    write(p, mine[name][0], stat.S_IMODE(os.stat(p).st_mode))
+        except OSError as e:
+            print('privos-update: %s' % e, flush=True)
+
+
+# --------------------------------------------------------------------------------------------------------------- boot menu
+def render_menu(old, template, old_template=''):
+    """grub.cfg from the new template, with what the installer (or somebody by hand) had filled in"""
+    def find(rx, text, default):
+        m = re.search(rx, text, re.M)
+        return m.group(1) if m else default
+    args = r'^set privos_args="(.*)"$'
+    boot = find(r'^set privos_initrd="(.*?)/initramfs-privos', old, None)
+    root = find(r'^set privos_root="(.*)"$', old, None)
+    if boot is None or not root:
+        raise Stop('the boot menu (/boot/grub/grub.cfg) is not one that PrivOS made: nothing was changed')
+    extra = re.split(r'\n\s*fwsetup\n\s*\}\nfi\n', old, maxsplit=1)
+    text = (template.replace('@BOOT@', boot).replace('@ROOT@', root).replace('@TIMEOUT@', find(r'^set timeout=(\S+)', old, '1'))
+            .replace('@STYLE@', find(r'^set timeout_style=(\S+)', old, 'hidden')).replace('@EXTRA@\n', extra[1] if len(extra) == 2 else ''))
+    mine, was = find(args, old, ''), find(args, old_template, '')
+    if mine and was and mine != was:
+        text = re.sub(args, lambda m: 'set privos_args="%s"' % mine, text, flags=re.M)
+    return text
+
+
+class System:
+    def __init__(self, root='/'):
+        self.root = root.rstrip('/')
+        self.usr, self.etc, self.boot = self.root + '/usr', self.root + '/etc', self.root + '/boot'
+        self.other, self.fresh, self.trash = self.root + '/.privos-other', self.root + '/.privos-new', self.root + '/.privos-trash'
+        self.cfg, self.env, self.trial = self.boot + '/grub/builds.cfg', self.boot + '/grub/grubenv', self.other + '/trial'
+
+    def running(self):
+        return number(os.path.join(self.usr, EPOCH))
+
+    def waiting(self):
+        return number(os.path.join(self.other, 'usr', EPOCH))
+
+    def builds(self):
+        got = dict(re.findall(r'^set privos_(\w+)="?([^"\n]*)"?$', read(self.cfg), re.M))
+        return {k: got.get(k, '') for k in ('build', 'files', 'other', 'other_files', 'other_name', 'other_args')} | ({} if got.get('build') else {'build': self.running()})
+
+    def set_builds(self, b):
+        write(self.cfg, '# written by privos-update: the two versions that the boot menu can start (see DESIGN.md)\n' + ''.join('set privos_%s="%s"\n' % kv for kv in b.items()))
+
+    def forget_other(self):
+        """the menu first, then the files: it never offers what is half gone"""
+        b = self.builds()
+        if b['other']:
+            self.set_builds(b | {'other': '', 'other_files': '', 'other_name': '', 'other_args': ''})
+            self.next_entry('')
+        for d in (self.other, self.fresh):
+            if os.path.lexists(d):
+                shutil.rmtree(self.trash, ignore_errors=True)
+                os.rename(d, self.trash)
+                shutil.rmtree(self.trash)
+        shutil.rmtree(self.trash, ignore_errors=True)
+        for name in self.boot_files_of_others():
+            os.unlink(os.path.join(self.boot, name))
+
+    def boot_files_of_others(self):
+        mine, out = self.builds()['files'], []
+        for name in os.listdir(self.boot):
+            m = re.fullmatch(r'(?:vmlinuz-privos|initramfs-privos)(-[0-9]+)?(?:\.img)?(\.tmp)?', name)
+            if m and (m.group(2) or (m.group(1) or '') != mine):
+                out.append(name)
+        return out
+
+    def next_entry(self, name):
+        run('grub-editenv', self.env, *(['set', 'next_entry=' + name] if name else ['unset', 'next_entry']))
+
+    def next_is_other(self):
+        return bool(re.search(r'^next_entry=privos-other$', read(self.env), re.M))
+
+    def safe_graphics(self):
+        return 'nomodeset' if re.search(r'^saved_entry=privos-safe$', read(self.env), re.M) else ''
+
+    # ---- a new version
+    def install(self, image, name, tick=lambda n: None):
+        """image: the mounted root of a new PrivOS -> remarks"""
+        new, now = number(os.path.join(image, 'usr', EPOCH)), self.running()
+        old_menu, template = read(self.boot + '/grub/grub.cfg'), read(os.path.join(image, TEMPLATE))
+        if 'builds.cfg' not in template:
+            raise Stop('this image cannot be started next to another version (it is older than privos-update)')
+        menu = render_menu(old_menu, template, read(self.root + '/' + TEMPLATE))
+        was = next(filter(None, (read(p) for p in (os.path.join(self.usr, ETC_LIST), os.path.join(image, 'usr/share/privos/etc-lists', now)))), '')
+        if not was:
+            raise Stop('there is no list of the settings that this version (built %s) came with: it cannot be updated' % when(now))
+        if number(os.path.join(self.etc, ETC_ID)) not in ('', now):
+            raise Stop('/usr and /etc are of two different versions: restart the computer first')
+        kernel = [('vmlinuz-privos', 'vmlinuz-privos-' + new), ('initramfs-privos.img', 'initramfs-privos-%s.img' % new), ('ucode.img', 'ucode.img')]
+        size = sum(os.path.getsize(os.path.join(image, 'boot', a)) for a, _ in kernel if os.path.exists(os.path.join(image, 'boot', a)))
+        # what the version that waits now takes up will be free again
+        old_files = sum(os.lstat(os.path.join(top, f)).st_size for top, _, names in os.walk(self.other) for f in names if os.lstat(os.path.join(top, f)).st_nlink == 1)
+        old_boot = sum(os.path.getsize(os.path.join(self.boot, f)) for f in self.boot_files_of_others())
+        for where, need, freed in ((self.root + '/', room_needed(os.path.join(image, 'usr'), self.usr, ('local',)) + (32 << 20) + SPARE, old_files),
+                                   (self.boot, size + (8 << 20), old_boot)):
+            v = os.statvfs(where)
+            free = v.f_bavail * v.f_frsize + freed
+            if free < need:
+                raise Stop('not enough room: %s needs %d MB and has %d' % ('/boot' if where == self.boot else 'the disk', need >> 20, free >> 20), 'room')
+        self.forget_other()
+        self.teach(image)
+        if number(os.path.join(self.etc, ETC_ID)) != now:
+            os.makedirs(os.path.join(self.etc, 'privos'), exist_ok=True)
+            write(os.path.join(self.etc, ETC_ID), now + '\n')
+        os.mkdir(self.fresh, 0o700)
+        copy_tree(os.path.join(image, 'usr'), self.fresh + '/usr', self.usr, ('local',), tick)
+        copy_tree(os.path.join(image, 'etc'), self.fresh + '/etc.new')
+        os.makedirs(self.fresh + '/etc.new/privos', exist_ok=True)
+        write(self.fresh + '/etc.new/' + ETC_ID, new + '\n')
+        write(self.fresh + '/etc.was', was)
+        remarks = self.settle(self.fresh)
+        self.folders(os.path.join(image, 'var'), self.root + '/var')
+        for a, b in kernel:
+            src, dst = os.path.join(image, 'boot', a), os.path.join(self.boot, b)
+            if os.path.exists(src):
+                shutil.copyfile(src, dst + '.tmp')
+                os.chmod(dst + '.tmp', 0o644)
+                os.replace(dst + '.tmp', dst)
+        write(self.fresh + '/trial', 'new\n')
+        os.sync()
+        os.rename(self.fresh, self.other)
+        b = self.builds() | {'other': new, 'other_files': '-' + new, 'other_name': re.sub(r'[^A-Za-z0-9 ._:-]', '', name), 'other_args': self.safe_graphics()}
+        self.set_builds(b)
+        if menu != old_menu:
+            write(self.boot + '/grub/grub.cfg.before', old_menu)
+            write(self.boot + '/grub/grub.cfg', menu)
+        self.next_entry('privos-other')
+        os.sync()
+        return remarks
+
+    def teach(self, image):
+        """a running version from before privos-update gets what it needs to come back: the exchange in its initramfs, and these services"""
+        if os.path.exists(self.root + '/' + TOOL[-1]):
+            return
+        programs = self.usr + '/lib/privos/initramfs/programs.list'
+        if 'mv' not in read(programs).split():
+            write(programs, read(programs) + 'mv\n')
+        for name in TOOL:                                  # the tool itself is the last one: it says that everything is there
+            src, dst = os.path.join(image, name), self.root + '/' + name
+            if name == TOOL[-1]:
+                run(sys.executable, '-I', self.root + '/' + TOOL[1], '--root', self.root + '/', '--output', self.boot + '/initramfs-privos.img.tmp')
+                os.replace(self.boot + '/initramfs-privos.img.tmp', self.boot + '/initramfs-privos.img')
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(dst + '.tmp')
+            copy_node(src, dst + '.tmp')
+            os.replace(dst + '.tmp', dst)
+
+    def settle(self, tree):
+        """the settings of the version that waits, from those of the running one as they are now"""
+        out = tree + '/etc.tmp'
+        shutil.rmtree(out, ignore_errors=True)
+        remarks = merge_etc(from_text(read(tree + '/etc.was')), self.etc, tree + '/etc.new', out)
+        write(out + '/' + ETC_ID, number(tree + '/etc.new/' + ETC_ID) + '\n')
+        shutil.rmtree(tree + '/etc', ignore_errors=True)
+        os.rename(out, tree + '/etc')
+        return remarks
+
+    def folders(self, src, dst):
+        """what a new version expects in /var and is not there yet; nothing that exists is touched"""
+        for e in os.scandir(src):
+            to = os.path.join(dst, e.name)
+            if not os.path.lexists(to):
+                if e.is_dir(follow_symlinks=False):
+                    copy_tree(e.path, to)
+                elif e.is_file(follow_symlinks=False) or e.is_symlink():
+                    copy_node(e.path, to)
+            elif e.is_dir(follow_symlinks=False) and os.path.isdir(to) and not os.path.islink(to):
+                self.folders(e.path, to)
+
+    def alone(self):
+        """for the installer: a copy of this system holds the version that runs, and no other"""
+        if os.path.exists(self.cfg):
+            b, now = self.builds(), self.running()
+            self.set_builds({'build': now, 'files': b['other_files'] if b['other'] == now else b['files'], 'other': '', 'other_files': '', 'other_name': '', 'other_args': ''})
+            self.next_entry('')
+            self.forget_other()
+
+    # ---- after a start
+    def started(self):
+        """at every start while there are two versions -> what is worth telling"""
+        self.homes()
+        if self.builds()['build'] == self.running() and read(self.trial) == 'new\n' and not self.next_is_other():
+            write(self.trial, 'failed\n')
+            return 'the new version (built %s) was started, but it did not get as far as a login: this is the one before it' % when(self.waiting())
+        return ''
+
+    def homes(self):
+        """what is still exactly as the other version put it into a home folder becomes what this version puts there"""
+        both = []
+        for skel in (self.etc + '/skel', self.other + '/etc/skel'):
+            both.append({})
+            for top, _, names in os.walk(skel):
+                for n in names:
+                    p = os.path.join(top, n)
+                    if stat.S_ISREG(os.lstat(p).st_mode):
+                        with open(p, 'rb') as f:
+                            both[-1][os.path.relpath(p, skel)] = (f.read(), stat.S_IMODE(os.lstat(p).st_mode))
+        if both[0] == both[1] or not both[1]:
+            return
+        for line in read(self.etc + '/passwd').splitlines():
+            u = line.split(':')
+            if len(u) == 7 and u[2].isdigit() and 1000 <= int(u[2]) < 60000 and os.path.isdir(self.root + u[5]):
+                pid = os.fork()
+                if not pid:                                # with the rights of that user: the folder is theirs, with any links they like
+                    code = 1
+                    try:
+                        os.setgroups([])
+                        os.setgid(int(u[3]))
+                        os.setuid(int(u[2]))
+                        update_home(self.root + u[5], *both)
+                        code = 0
+                    except OSError as e:
+                        print('privos-update: %s: %s' % (u[5], e), flush=True)
+                    finally:
+                        os._exit(code)
+                os.waitpid(pid, 0)
+
+    def keep(self):
+        """somebody has logged in: this version is the one that starts from now on -> what is worth telling"""
+        b, now = self.builds(), self.running()
+        if not now or b['other'] != now or number(os.path.join(self.etc, ETC_ID)) != now:
+            return ''
+        self.set_builds({'build': now, 'files': b['other_files'], 'other': b['build'], 'other_files': b['files'],
+                         'other_name': 'built ' + when(b['build']), 'other_args': self.safe_graphics()})
+        shutil.rmtree(self.other + '/etc.new', ignore_errors=True)
+        for p in (self.trial, self.other + '/etc.was'):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p)
+        run('ldconfig')
+        return 'this version (built %s) starts from now on' % when(now)
+
+
+# --------------------------------------------------------------------------------------------------------------- a release
+FIELDS = {'version': r'[0-9A-Za-z][0-9A-Za-z._+-]{0,40}', 'build': r'[1-9][0-9]{8,11}', 'file': r'[0-9A-Za-z][0-9A-Za-z._+-]{0,100}', 'size': r'[1-9][0-9]{0,11}',
+          'sha256': r'[0-9a-f]{64}', 'tag': r'[0-9A-Za-z][0-9A-Za-z._+-]{0,60}'}
+
+
+def described(text):
+    """the file UPDATE of a release (its first line says what it is, so that nothing else that was signed can pass for one) -> dict"""
+    first, *lines = text.split('\n')
+    if first != 'PrivOS update 1':
+        raise Stop('this is not the description of a PrivOS release, or of one that this version does not understand', 'answer')
+    got = {'notes': []}
+    for line in lines:
+        key, _, value = line.partition(' ')
+        if key == 'note' and value.isprintable() and len(value) <= 300 and len(got['notes']) < 40:
+            got['notes'].append(value)
+        elif key in FIELDS:
+            if key in got or not re.fullmatch(FIELDS[key], value):
+                raise Stop('the description of the release is damaged (%s)' % key, 'answer')
+            got[key] = value
+    if len(got) != len(FIELDS) + 1:
+        raise Stop('the description of the release is not complete', 'answer')
+    return got | {'build': int(got['build']), 'size': int(got['size'])}
+
+
+def raw(path, most):
+    """a small file that somebody else may have made: no link, nothing that makes a reader wait"""
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+            data = f.read(most + 1) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b''
+        return data if len(data) <= most else b''
+    except OSError:
+        return b''
+
+
+def signed(folder, key=''):
+    """UPDATE in that folder, when UPDATE.sig next to it is the signature of the release key"""
+    key = key or KEY
+    data, sig = raw(folder + '/UPDATE', 65536), raw(folder + '/UPDATE.sig', 64)
+    if not os.path.exists(key):
+        raise Stop('this PrivOS was built without a release key: it cannot tell who made an update', 'no-key')
+    if not data or len(sig) != 64:
+        raise Stop('the description of the release or its signature is missing', 'answer')
+    with tempfile.TemporaryDirectory(prefix='privos-update-') as d:
+        for name, what in (('text', data), ('sig', sig)):  # (copies: what is checked is what is read)
+            with open(d + '/' + name, 'wb') as f:
+                f.write(what)
+        r = subprocess.run(['openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', key, '-rawin', '-in', d + '/text', '-sigfile', d + '/sig'], capture_output=True, stdin=subprocess.DEVNULL,
+                           env={'PATH': '/usr/bin', 'OPENSSL_CONF': '/dev/null'})
+    if r.returncode or b'Verified Successfully' not in r.stdout:
+        raise Stop('the signature is wrong: this description was not made with the release key of PrivOS', 'signature')
+    return data.decode('utf-8', 'replace')
+
+
+def take_offer():
+    """what the download brought becomes the offer, when the signature is right and it is not older than the last one"""
+    text = signed(STATE + '/in')
+    new, last = described(text), read(STATE + '/offer')
+    if last and described(last)['build'] > new['build']:
+        raise Stop('the answer is older than an earlier one (%s after %s): somebody may be holding back updates' % (when(new['build']), when(described(last)['build'])), 'older')
+    write(STATE + '/offer', text)
+    return new
+
+
+def offered():
+    text = read(STATE + '/offer')
+    with contextlib.suppress(Stop):
+        return described(text) if text else None
+
+
+def downloaded():
+    """what `get` brought. It becomes root's first: nobody can change it between the check and the use"""
+    o = offered()
+    if not o:
+        raise Stop('nothing was downloaded: privos-update check, then privos-update get. Or give the file: privos-update install FILE')
+    for what in ('check', 'get'):
+        run('systemctl', 'stop', FETCH % what)             # (then no process of the user who downloads is left)
+    src, dst = '%s/in/%s' % (STATE, o['file']), '%s/%s' % (STATE, o['file'])
+    with contextlib.suppress(FileNotFoundError):
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        s = os.fstat(fd)
+        if stat.S_ISREG(s.st_mode) and s.st_nlink == 1:
+            os.fchown(fd, 0, 0)
+            os.fchmod(fd, 0o600)
+            os.rename(src, dst)
+        os.close(fd)
+    if not os.path.isfile(dst):
+        raise Stop('version %s is not downloaded yet: privos-update get' % o['version'], 'no-file')
+    return dst, o
+
+
+# ---------------------------------------------------------------------------------------------------------------- the image
+def root_start(image):
+    """where the root file system begins in a PrivOS image or on a stick with it (byte offset; the partition table says it)
+    -> None: an update file, which is nothing but a file system"""
+    with open(image, 'rb') as f:
+        if f.read(4) == b'hsqs':
+            return None
+        f.seek(512)
+        h = f.read(92)
+        if h[:8] != b'EFI PART':
+            raise Stop('%s is not a PrivOS image (no partition table)' % image)
+        first, count, size = struct.unpack('<QII', h[72:88])
+        f.seek(first * 512)
+        for _ in range(min(count, 128)):
+            e = f.read(size)
+            if e[56:128].decode('utf-16-le', 'replace').rstrip('\0') == 'PrivOS':
+                return struct.unpack('<Q', e[32:40])[0] * 512
+    raise Stop('%s is not a PrivOS image (no partition called "PrivOS")' % image)
+
+
+@contextlib.contextmanager
+def opened(image):
+    where = tempfile.mkdtemp(prefix='privos-update-', dir='/run')
+    try:
+        start = root_start(image)
+        run('mount', *(['-t', 'squashfs', '-o', 'ro,nosuid,nodev,noexec,loop'] if start is None else ['-t', 'ext4', '-o', 'ro,noload,nosuid,nodev,noexec,loop,offset=%d' % start]), image, where)
+        try:
+            yield where
+        finally:
+            run('umount', where)
+    finally:
+        os.rmdir(where)
+
+
+@contextlib.contextmanager
+def out_of_reach(image):
+    """a file that somebody else than root could change between the check and the use is copied to where only root can write"""
+    paths = [image]
+    while paths[-1] != '/':
+        paths.append(os.path.dirname(paths[-1]))
+    if stat.S_ISBLK(os.stat(image).st_mode) or all(os.stat(p).st_uid == 0 and not os.stat(p).st_mode & 0o022 for p in paths):
+        yield image
+        return
+    os.makedirs(STATE, exist_ok=True)
+    v, need = os.statvfs(STATE), os.stat(image).st_blocks * 512 + SPARE
+    if v.f_bavail * v.f_frsize < need:
+        raise Stop('not enough room for a copy of the file that only root can change (%d MB): use a stick, or make room' % (need >> 20))
+    copy = STATE + '/copy'
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(copy)
+        with open(image, 'rb') as f, os.fdopen(os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as g:
+            while block := f.read(1 << 20):
+                if block.count(0) == len(block):
+                    g.seek(len(block), 1)                  # (most of an image is empty)
+                else:
+                    g.write(block)
+            g.truncate(g.tell())
+        yield copy
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(copy)
+
+
+def compare(image, want, size=0):
+    print('Checking the file ...', flush=True)
+    with open(image, 'rb') as f:
+        got = hashlib.file_digest(f, 'sha256').hexdigest()
+    if got != want or size not in (0, os.path.getsize(image)):
+        raise Stop('the checksum is wrong: this is not the file it should be, or it is damaged. Nothing was changed.\n  expected %s\n  found    %s' % (want, got), 'checksum')
+
+
+def checked(image, args, given=''):
+    """the signature or the checksum, before anything looks into the file. given: its own path, when `image` is a copy of it"""
+    if args.unchecked:
+        return 'not checked'
+    if stat.S_ISBLK(os.stat(image).st_mode):
+        raise Stop('a stick has no checksum. If you wrote it yourself from a file that you checked, add --unchecked')
+    given = os.path.abspath(given or image)
+    folder, name = os.path.split(given)
+    want = (args.sha256 or '').lower()
+    if not want and os.path.exists(folder + '/UPDATE.sig'):
+        about = described(signed(folder))
+        if about['file'] == name:
+            compare(image, about['sha256'], about['size'])
+            return 'signed with the release key'
+    if not want:
+        for line in read(folder + '/SHA256SUMS').splitlines():
+            m = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
+            if m and m.group(2) == name:
+                want = m.group(1).lower()
+    if not re.fullmatch(r'[0-9a-f]{64}', want):
+        raise Stop('no checksum: put UPDATE and UPDATE.sig, or SHA256SUMS, of the release next to the file, or give the checksum with --sha256')
+    compare(image, want)
+    return 'the checksum is right'
+
+
+def untouched(image):
+    """a stick that somebody has used holds their accounts: only a fresh image is a new version"""
+    if not re.search(r'^root::', read(os.path.join(image, 'etc/shadow')), re.M):
+        raise Stop('this PrivOS has been set up already (it has a root password): use a fresh image')
+
+
+def install(system, args):
+    """-> the file or stick it came from"""
+    if os.path.exists('/run/privos/private-active'):
+        raise Stop('not in the Private session: start the Terminal or the Desktop', 'private')
+    offer = None
+    if args.image:
+        image = os.path.realpath(args.image)
+        if not os.path.exists(image):
+            raise Stop('there is no %s' % args.image)
+    else:
+        image, offer = downloaded()
+    with out_of_reach(image) as safe:
+        if offer:
+            compare(safe, offer['sha256'], offer['size'])
+            how = 'signed with the release key'
+        else:
+            how = checked(safe, args, image)
+        put_in(system, safe, args, how, offer)
+    if offer:
+        os.unlink(image)                                   # it is on the disk now: this would only take room
+    return image
+
+
+def put_in(system, image, args, how, offer):
+    with opened(image) as src:
+        new, now = number(os.path.join(src, 'usr', EPOCH)), system.running()
+        if not new or not now:
+            raise Stop('this is not a PrivOS image' if now else 'this PrivOS does not know its own build')
+        if offer and int(new) != offer['build']:
+            raise Stop('the file is not the version that its description names')
+        untouched(src)
+        if new == now:
+            raise Stop('this is the version that runs already (built %s)' % when(now))
+        if int(new) < int(now) and not args.older:
+            raise Stop('the image is older than this system (built %s, this one %s); --older allows it' % (when(new), when(now)))
+        print('This system:  built %s\nNew version:  built %s (%s)' % (when(now), when(new), how), flush=True)
+        done, shown = [0], [time.monotonic()]
+
+        def tick(n):
+            done[0] += n
+            if time.monotonic() - shown[0] > 5:
+                shown[0] = time.monotonic()
+                print('  %d MB looked at ...' % (done[0] >> 20), flush=True)
+        try:
+            remarks = system.install(src, 'built ' + when(new), tick)
+        except BaseException:
+            shutil.rmtree(system.fresh, ignore_errors=True)
+            raise
+    for r in remarks:
+        print('* ' + r)
+
+
+# ------------------------------------------------------------------------------------------------------------- what can be done
+@contextlib.contextmanager
+def alone(wait=False):
+    with open('/run/privos-update.lock', 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            raise Stop('another privos-update is running', 'busy')
+        yield
+
+
+def go_back(system):
+    b, now = system.builds(), system.running()
+    if not b['other']:
+        raise Stop('there is no other version to go back to')
+    if b['other'] == now:
+        return 'the version built %s starts next anyway: restart the computer' % when(b['build'])
+    system.next_entry('privos-other')
+    return 'restart the computer and log in: the version built %s starts, with the settings it had when it last ran' % when(b['other'])
+
+
+def clean(system):
+    if system.builds()['other'] == system.running():
+        raise Stop('this is the other version: log in once more, or restart, before you delete one of the two', 'other-runs')
+    system.forget_other()
+    return 'only this version is left (built %s)' % when(system.running())
+
+
+def source():
+    for p in SOURCE:
+        m = re.search(r'^SOURCE=(https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~-]+)*)/?$', read(p), re.M)
+        if m:
+            return m.group(1)
+    return ''
+
+
+ERRORS = ('no-net', 'no-release', 'answer', 'damaged', 'room')            # of the download (fetch.py)
+
+
+def state(system):
+    """everything that Settings > Updates and `privos-update` show"""
+    b, now, o = system.builds(), system.running(), offered()
+    other = b['other'] if b['other'] != now else b['build']
+    got = {}
+    with contextlib.suppress(ValueError):                  # (written by the user who downloads: only numbers and known words are taken from it)
+        got = json.loads(raw(TOLD, 4096) or b'{}')
+    number_of = lambda k: got[k] if isinstance(got, dict) and type(got.get(k)) is int and 0 <= got[k] < 1 << 40 else 0
+    job, ready, have = '', False, 0
+    for what in ('check', 'get'):
+        if subprocess.run(['systemctl', 'show', '-p', 'ActiveState', '--value', FETCH % what], capture_output=True, text=True).stdout.strip() in ('activating', 'active'):
+            job = what
+    if o:
+        for path, whole in (('%s/%s' % (STATE, o['file']), True), ('%s/in/%s' % (STATE, o['file']), True), ('%s/in/%s.part' % (STATE, o['file']), False)):
+            with contextlib.suppress(OSError):
+                have = os.lstat(path).st_size
+                ready = whole and have == o['size']
+                break
+    return {'ok': True, 'version': (re.search(r'^VERSION_ID="?([^"\n]*)"?$', read(system.root + '/etc/os-release'), re.M) or [0, ''])[1], 'build': int(now or 0), 'other': int(other or 0),
+            'other_next': bool(other) and (system.next_is_other() or b['build'] != now), 'other_new': read(system.trial) == 'new\n', 'source': source(), 'key': os.path.exists(KEY),
+            'checked': int(os.stat(STATE + '/offer').st_mtime) if o else 0, 'offer': o, 'newer': bool(o) and o['build'] > int(now or 0) and o['build'] != int(other or 0),
+            'job': job, 'have': have, 'ready': ready, 'speed': number_of('speed') if job == 'get' else 0,
+            'error': got['error'] if isinstance(got, dict) and got.get('error') in ERRORS else '', 'failed': got['failed'] if isinstance(got, dict) and got.get('failed') in ('check', 'get') else ''}
+
+
+def landing():
+    """the folder where the download arrives, for the user who downloads"""
+    u = pwd.getpwnam('privos-update')
+    os.makedirs(STATE + '/in', exist_ok=True)
+    os.chown(STATE + '/in', u.pw_uid, u.pw_gid)
+
+
+def check(system):
+    """ask what the newest release is -> the state"""
+    if not os.path.exists(KEY):
+        signed('/nonexistent')
+    if not source():
+        raise Stop('this PrivOS does not know where its updates are (SOURCE= in %s)' % SOURCE[0], 'no-source')
+    landing()
+    if subprocess.run(['systemctl', 'start', FETCH % 'check'], capture_output=True).returncode:
+        error = state(system)['error']
+        raise Stop({'no-net': 'the releases could not be reached through Tor. Is Tor connected?', 'no-release': 'there is no release with an update yet'}.get(error, 'the answer makes no sense'), error or 'no-net')
+    take_offer()
+    return state(system)
+
+
+def get(system):
+    o = offered()
+    if not o:
+        raise Stop('first ask what there is: privos-update check', 'no-offer')
+    landing()
+    for name in os.listdir(STATE):                         # what an earlier download left
+        if name not in ('in', 'offer', o['file']) and os.path.isfile(STATE + '/' + name):
+            os.unlink(STATE + '/' + name)
+    if not state(system)['ready']:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(TOLD)
+        run('systemctl', 'start', '--no-block', FETCH % 'get')
+        for _ in range(50):                                # until it has said its first word: from then on the state is about this attempt
+            if os.path.exists(TOLD):
+                break
+            time.sleep(0.1)
+
+
+def drop():
+    """stop the download and delete what is there of it"""
+    run('systemctl', 'stop', FETCH % 'get')
+    for folder in (STATE, STATE + '/in'):
+        for e in os.scandir(folder):
+            if e.name != 'offer' and not e.is_dir(follow_symlinks=False):
+                os.unlink(e.path)
+
+
+def answer(q, system):
+    """one request of Settings or of `privos-update check | get` of a user. What changes the system needs root's password"""
+    op = q.get('op')
+    if op == 'status':
+        return state(system)
+    if os.path.exists('/run/privos/private-active'):
+        raise Stop('not in the Private session', 'private')
+    if op == 'check':
+        return check(system)
+    if op == 'get':
+        get(system)
+    elif op == 'stop':
+        run('systemctl', 'stop', FETCH % 'get')
+    elif op == 'drop':
+        drop()
+    elif op in ('install', 'back', 'clean'):
+        sys.path.insert(0, '/usr/lib/privos')
+        import rootpw
+        try:
+            rootpw.check(q.get('password'))
+        except rootpw.Wrong as e:
+            raise Stop('the password was not accepted', str(e))
+        args = argparse.Namespace(image=None, sha256=None, unchecked=False, older=False)
+        with alone():
+            text = install(system, args) and '' if op == 'install' else go_back(system) if op == 'back' else clean(system)
+        if op == 'install':
+            started_service()
+        return state(system) | {'text': text}
+    else:
+        raise Stop('what?', 'bad-request')
+    return state(system)
+
+
+def serve(system):
+    """on the socket (stdin): one line in, one line out"""
+    conn = socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.settimeout(5)
+    try:
+        uid = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        if uid != 0 and not re.search(r'^user:[^:]*:%d:' % uid, read('/etc/passwd'), re.M):
+            raise Stop('not for you', 'forbidden')
+        data = b''
+        while b'\n' not in data and len(data) < 4096:
+            more = conn.recv(4096)
+            if not more:
+                break
+            data += more
+        try:
+            q = json.loads(data.split(b'\n')[0])
+        except ValueError:
+            q = None
+        if not isinstance(q, dict):
+            raise Stop('what?', 'bad-request')
+        os.dup2(2, 1)                                      # what is printed for a terminal goes to the journal
+        reply = answer(q, system)
+    except Stop as e:
+        reply = {'ok': False, 'error': e.code or 'failed', 'text': str(e)}
+    except OSError as e:
+        reply = {'ok': False, 'error': 'failed', 'text': str(e)}
+    with contextlib.suppress(OSError):
+        conn.settimeout(5)
+        conn.sendall(json.dumps(reply).encode() + b'\n')
+
+
+def request(op, password=''):
+    """the same for somebody who is not root"""
+    try:
+        with socket.socket(socket.AF_UNIX) as c:
+            c.settimeout(1800)
+            c.connect(SOCKET)
+            c.sendall(json.dumps({'op': op, 'password': password}).encode() + b'\n')
+            data = b''
+            while b'\n' not in data:
+                more = c.recv(65536)
+                if not more:
+                    break
+                data += more
+        r = json.loads(data)
+        return r if isinstance(r, dict) else {}
+    except (OSError, ValueError):
+        return {'ok': False, 'error': 'no-service', 'text': 'no answer from the update service: only root and the normal desktop user can do this, and not in a Private session'}
+
+
+def ask(op):
+    r = request(op)
+    if not r.get('ok'):
+        raise Stop(r.get('text') or 'it did not work')
+    return r
+
+
+def show_offer(r):
+    o = r['offer']
+    if o['build'] <= r['build']:
+        print('This is the newest version (%s, built %s).' % (r['version'] or 'no number', when(r['build'])))
+    elif o['build'] == r['other']:
+        print('Version %s is on this disk already: %s' % (o['version'], 'restart the computer and log in.' if r['other_next'] else 'privos-update back, as root, starts it.'))
+    else:
+        print('Version %s is there (built %s, %d MB). This one: %s, built %s.' % (o['version'], when(o['build']), o['size'] >> 20, r['version'] or 'no number', when(r['build'])))
+        for line in o['notes']:
+            print('  ' + line)
+        print('It is downloaded. As root: privos-update install' if r['ready'] else 'Download it: privos-update get')
+
+
+def follow():
+    """show the download until it ends"""
+    r, shown = ask('get'), None
+    while r['job'] == 'get':
+        line = '%d of %d MB, %.1f MB/s' % (r['have'] >> 20, r['offer']['size'] >> 20, r['speed'] / 1e6)
+        if line != shown:
+            print(('\r%-50s' if sys.stdout.isatty() else '%s\n') % line, end='', flush=True)
+            shown = line
+        time.sleep(1 if sys.stdout.isatty() else 5)
+        r = ask('status')
+    if sys.stdout.isatty() and shown:
+        print()
+    if not r['ready']:
+        raise Stop({'no-net': 'the download stopped: no connection. privos-update get goes on from there', 'room': 'not enough room on the disk for the download',
+                    'damaged': 'the file that arrived is not the one that was signed; it was deleted'}.get(r['error'], 'the download stopped. privos-update get goes on from there'))
+    print('Version %s is downloaded and complete. As root: privos-update install' % r['offer']['version'])
+
+
+def started_service():
+    """after the lock is free: the service needs it. Its end, at the shutdown, carries over what is changed until then"""
+    run('systemctl', 'daemon-reload')
+    run('systemctl', 'start', SERVICES[0])
+
+
+def main():
+    p = argparse.ArgumentParser(prog='privos-update', usage=__doc__.split('\n\n')[1].strip('\n'), add_help=False)
+    p.add_argument('do', nargs='?', default='status', choices=['status', 'check', 'get', 'install', 'back', 'clean', 'started', 'keep', 'settle', 'alone', 'list', 'serve', 'ask'])
+    p.add_argument('image', nargs='?')
+    p.add_argument('--sha256')
+    p.add_argument('--unchecked', action='store_true')
+    p.add_argument('--older', action='store_true')
+    p.add_argument('--root', default='/')                  # for the installer: clean up in the system that it has just copied
+    p.add_argument('-h', '--help', action='store_true')
+    a = p.parse_args()
+    if a.help:
+        return print(__doc__)
+    if a.do == 'list':                                     # for the build: the list of an /etc
+        return sys.stdout.write(as_text(listing(a.image)))
+    s = System(a.root)
+    b, now = s.builds(), s.running()
+    if a.do == 'status':
+        other = b['other'] if b['other'] != now else b['build']
+        print('This version:   built %s' % when(now))
+        print('Other version:  %s' % ('built ' + when(other) if other else 'none'))
+        if other:
+            print('Starts next:    %s' % ('the other one, once: log in, and it stays' if s.next_is_other() else 'this one' if b['build'] == now else 'the other one'))
+        return
+    if a.do == 'ask':                                      # for Settings: the answer as it is. A password comes on standard input
+        return print(json.dumps(request(a.image or 'status', sys.stdin.readline().rstrip('\n') if a.image in ('install', 'back', 'clean') else '')))
+    if a.do == 'check':
+        print('Asking through Tor ...', flush=True)
+        return show_offer(ask('check'))
+    if a.do == 'get':
+        return follow()
+    if os.geteuid():
+        raise Stop('only root can do this: su -')
+    if a.do == 'serve':
+        return serve(s)
+    told = came = ''
+    with alone(wait=a.do not in ('install', 'back', 'clean')):
+        if a.do == 'install':
+            came = install(s, a)
+        elif a.do == 'back':
+            told = go_back(s)
+        elif a.do == 'clean':
+            told = clean(s)
+        elif a.do == 'alone':
+            s.alone()
+        elif a.do == 'started':
+            told = s.started()
+        elif a.do == 'keep':
+            told = s.keep() if somebody_is_logged_in() else ''
+        elif a.do == 'settle' and b['build'] == now and os.path.exists(s.trial) and os.path.isdir(s.other + '/etc.new'):
+            s.settle(s.other)
+            os.sync()
+        if told:
+            print('privos-update: ' + told)
+    if came:
+        started_service()
+        if os.path.exists(came) and stat.S_ISBLK(os.stat(came).st_mode):
+            print('Take the stick (or the second disk) out before you restart.')
+        print('Ready. Restart the computer and log in: the first login makes the new version the one that starts from then on.\n'
+              'If it does not come that far, switch the computer off and on again, and this version is back.')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Stop as e:
+        sys.exit('privos-update: %s' % e)
+    except OSError as e:
+        sys.exit('privos-update: %s\nNothing has changed for the next start.' % e)
+    except KeyboardInterrupt:
+        sys.exit('\nprivos-update: stopped. Nothing has changed for the next start.')

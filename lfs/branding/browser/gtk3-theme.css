@@ -1,0 +1,58 @@
+/* PrivOS: GTK 3 draws only the browser's dialogs here (open and save a file, "replace it?", pick a colour): GTK's own dark theme, with the
+   colours, the font and the straight corners of the desktop (shell/Theme.qml); the icons are in gtk3-icons.py. A website cannot see any of it
+   (tools/browsertest.py, step "look").
+   ":not(#x)" changes nothing in what a rule is for, nothing here is called x: it makes the rule count more than every one of GTK's own. */
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");
+
+/* The browser asks for this pair and gives it to ticked boxes and sliders in websites: the blue they have with GTK's own theme */
+@define-color theme_selected_bg_color #3584e4;
+@define-color theme_selected_fg_color #ffffff;
+
+dialog:not(#x), messagedialog:not(#x), popover:not(#x), menu:not(#x), tooltip:not(#x),
+dialog:not(#x) *, messagedialog:not(#x) *, popover:not(#x) *, menu:not(#x) *, tooltip:not(#x) * {
+  border-radius: 0; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; background-image: none; outline-color: #747474;
+  font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; font-size: 10pt; -gtk-icon-style: symbolic;
+}
+/* GTK makes the file dialog 60 x 45 letters large, measured with the font of this one part, which writes nothing itself. With 10pt that is higher than
+   the screen of a laptop, and the field for the name is above its upper edge. With 10px it is 858 x 622. */
+dialog:not(#x) filechooser { font-size: 10px; }
+dialog:not(#x), messagedialog:not(#x), dialog:not(#x) .view, dialog:not(#x) list, dialog:not(#x) text, dialog:not(#x) scrolledwindow,
+dialog:not(#x) viewport, dialog:not(#x) stack, dialog:not(#x) notebook {
+  background-color: #000000; border-color: #2a2a2a; color: #c6c6c6;
+}
+dialog:not(#x) .sidebar, dialog:not(#x) .sidebar list, dialog:not(#x) actionbar, dialog:not(#x) actionbar > revealer > box, dialog:not(#x) header {
+  background-color: #0c0c0c; border-color: #2a2a2a; color: #c6c6c6;
+}
+dialog:not(#x) separator, messagedialog:not(#x) separator { background-color: #2a2a2a; min-width: 1px; min-height: 1px; }
+dialog:not(#x) border, dialog:not(#x) .frame { border-color: #2a2a2a; }
+
+dialog:not(#x) button, messagedialog:not(#x) button { background-color: #161616; border: 1px solid #2a2a2a; color: #c6c6c6; }
+dialog:not(#x) button:hover, messagedialog:not(#x) button:hover,
+dialog:not(#x) button:focus, messagedialog:not(#x) button:focus { background-color: #2a2a2a; border-color: #5c5c5c; color: #f0f0f0; }
+dialog:not(#x) button:active, dialog:not(#x) button:checked, messagedialog:not(#x) button:active { background-color: #3a3a3a; color: #f0f0f0; }
+dialog:not(#x) button.suggested-action, dialog:not(#x) button.default { background-color: #f0f0f0; border-color: #f0f0f0; color: #000000; }
+dialog:not(#x) button.suggested-action:hover, dialog:not(#x) button.default:hover { background-color: #ffffff; }
+dialog:not(#x) button:disabled { background-color: #0c0c0c; border-color: #2a2a2a; color: #747474; }
+dialog:not(#x) header button { background-color: #0c0c0c; border-width: 0 1px 1px 0; color: #9b9b9b; }
+
+dialog:not(#x) entry, dialog:not(#x) spinbutton { background-color: #0c0c0c; border: 1px solid #5c5c5c; color: #c6c6c6; caret-color: #f0f0f0; }
+dialog:not(#x) entry:focus, dialog:not(#x) spinbutton:focus { border-color: #f0f0f0; }
+dialog:not(#x) selection { background-color: #f0f0f0; color: #000000; }
+dialog:not(#x) row:hover { background-color: #161616; }
+dialog:not(#x) row:selected, dialog:not(#x) row:selected label, dialog:not(#x) .view:selected, dialog:not(#x) flowboxchild:selected {
+  background-color: #2a2a2a; color: #f0f0f0;
+}
+
+dialog:not(#x) check, dialog:not(#x) radio { background-color: #0c0c0c; border: 1px solid #5c5c5c; color: #000000; }
+dialog:not(#x) check:checked, dialog:not(#x) radio:checked { background-color: #f0f0f0; border-color: #f0f0f0; }
+dialog:not(#x) radio { border-radius: 50%; }
+dialog:not(#x) scrollbar, dialog:not(#x) trough { background-color: transparent; border: none; }
+dialog:not(#x) slider { background-color: #3a3a3a; }
+dialog:not(#x) slider:hover { background-color: #747474; }
+dialog:not(#x) progress, dialog:not(#x) highlight { background-color: #f0f0f0; border-color: #f0f0f0; }
+
+/* menus and small windows that open over a dialog */
+menu:not(#x), popover:not(#x), tooltip:not(#x) { background-color: #000000; border: 1px solid #4a4a4a; color: #c6c6c6; }
+menuitem:not(#x), modelbutton:not(#x) { color: #c6c6c6; }
+menuitem:not(#x):hover, modelbutton:not(#x):hover { background-color: #2a2a2a; color: #f0f0f0; }
+menuitem:not(#x):disabled, modelbutton:not(#x):disabled { color: #747474; }

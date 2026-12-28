@@ -1,0 +1,202 @@
+Several screens when the processor draws (Mesa without a driver for the graphics card). For aquamarine 0.16.0, the library with which Hyprland
+drives the screens; made for PrivOS, under the licence of aquamarine (BSD-3-Clause). The changes are marked "PrivOS" in the code.
+
+1. A screen that is plugged in while the desktop runs stayed black: the library tried to make a renderer of its own for the main card, failed
+   because EGL knows no device for it, and ignored the new screen. The main card does not need that renderer.
+2. The same attempt was repeated for every single frame, with six lines in a log file that lies in memory.
+3. Screens at a second graphics card stayed black. The renderer for the second card now falls back to its GBM device, and the picture is copied by
+   the processor.
+4. A limit for messages that repeat without end.
+5. When the processor is told to draw although the card has a driver (LIBGL_ALWAYS_SOFTWARE=1, set by privos-session when the driver of the card
+   fails), the library must not use the card's render node: the simple buffers that the processor draws into cannot be made there.
+
+tools/screenstest.py checks 1 to 4, tools/gfxdrawtest.py checks 5.
+--- a/src/backend/Backend.cpp
++++ b/src/backend/Backend.cpp
+@@ -5,6 +5,8 @@
+ #include <aquamarine/backend/Null.hpp>
+ #include <aquamarine/allocator/GBM.hpp>
+ #include <hyprutils/os/FileDescriptor.hpp>
++#include <chrono>
++#include <mutex>
+ #include <ranges>
+ #include <sys/timerfd.h>
+ #include <ctime>
+@@ -191,9 +193,46 @@
+     return true;
+ }
+ 
++// PrivOS: the compositor writes these messages into a file in memory, whatever its own settings say. Something that fails for every frame or for
++// every movement of the mouse must not fill the memory: after the first 5000 messages at most 60 a minute go through.
++enum eLogBrake : uint8_t {
++    LOG_BRAKE_PASS,
++    LOG_BRAKE_LAST,
++    LOG_BRAKE_DROP,
++};
++
++static eLogBrake logBrake() {
++    using clock = std::chrono::steady_clock;
++    static std::mutex        mutex; // the commit thread writes messages too
++    static clock::time_point begin = clock::now();
++    static size_t            total = 0, inMinute = 0;
++
++    std::lock_guard          lock(mutex);
++
++    if (clock::now() - begin >= std::chrono::minutes(1)) {
++        begin    = clock::now();
++        inMinute = 0;
++    }
++
++    if (++total <= 5000)
++        return LOG_BRAKE_PASS;
++
++    ++inMinute;
++    return inMinute < 60 ? LOG_BRAKE_PASS : inMinute == 60 ? LOG_BRAKE_LAST : LOG_BRAKE_DROP;
++}
++
+ void Aquamarine::CBackend::log(eBackendLogLevel level, const std::string& msg) {
+-    if (logger)
+-        logger->log(level, msg);
++    if (!logger)
++        return;
++
++    const auto BRAKE = logBrake();
++    if (BRAKE == LOG_BRAKE_DROP)
++        return;
++
++    logger->log(level, msg);
++
++    if (BRAKE == LOG_BRAKE_LAST)
++        logger->log(level, "backend: too many messages, the others of this minute are left out");
+ }
+ 
+ std::vector<Hyprutils::Memory::CSharedPointer<SPollFD>> Aquamarine::CBackend::getPollFDs() {
+--- a/src/backend/Session.cpp
++++ b/src/backend/Session.cpp
+@@ -177,6 +177,11 @@
+     if (!cardDevice)
+         return;
+ 
++    // PrivOS: the processor is to draw. Its pictures are the simple buffers that a card has for this, and those can only be made at the card
++    // itself, not at its render node: everything uses the card then, as with a card that has no render node.
++    if (envEnabled("LIBGL_ALWAYS_SOFTWARE"))
++        return;
++
+     auto*       parentDevice  = udev_device_get_parent(cardDevice);
+     const char* parentSyspath = parentDevice ? udev_device_get_syspath(parentDevice) : nullptr;
+ 
+--- a/src/backend/drm/DRM.cpp
++++ b/src/backend/drm/DRM.cpp
+@@ -879,6 +879,10 @@
+ 
+     rendererState.renderer = CDRMRenderer::attempt(backend.lock(), gpu->renderNodeFd >= 0 ? gpu->renderNodeFd : gpu->fd);
+ 
++    // PrivOS: Mesa has no driver for the card, so EGL knows no device for it. Its GBM device still gives a renderer (the processor draws).
++    if (!rendererState.renderer && primary)
++        rendererState.renderer = CDRMRenderer::attempt(backend.lock(), newAllocator);
++
+     if (!rendererState.renderer) {
+         backend->log(AQ_LOG_ERROR, "drm: initMgpu: no renderer");
+         return false;
+@@ -899,7 +903,16 @@
+         if (rendererState.renderer && rendererState.allocator)
+             return true;
+ 
+-        return initMgpu();
++        // PrivOS: the main card needs this renderer only to clear new buffers. Without a driver in Mesa there is none, and trying again
++        // does not help: a new monitor must not be ignored because of it, and this must not be repeated (and logged) for every frame.
++        if (!initMgpu()) {
++            backend->log(AQ_LOG_DEBUG, std::format("drm: {} has no renderer of its own, continuing without", gpu->path));
++            rendererState.renderer.reset();
++            rendererState.allocator.reset();
++            rendererRequired = false;
++        }
++
++        return true;
+     }
+ 
+     const bool hasEnabledOutputs = std::ranges::any_of(connectors, [](const auto& c) { return c->status == DRM_MODE_CONNECTED && c->output && c->output->enabledState; });
+--- a/src/backend/drm/Renderer.cpp
++++ b/src/backend/drm/Renderer.cpp
+@@ -615,6 +615,7 @@
+ SP<CDRMRenderer> CDRMRenderer::attempt(SP<CBackend> backend_, Hyprutils::Memory::CSharedPointer<CGBMAllocator> allocator_) {
+     SP<CDRMRenderer> renderer = SP<CDRMRenderer>(new CDRMRenderer());
+     renderer->drmFD           = allocator_->drmFD();
++    renderer->software        = true;
+     renderer->backend         = backend_;
+     gBackend                  = backend_;
+ 
+@@ -940,12 +941,53 @@
+     proc.eglDestroyImageKHR(egl.display, rboImage);
+ }
+ 
++// PrivOS: when the processor draws, both buffers are ordinary memory, but no card can use what another one holds: the kernel does not map
++// imported buffers of this kind. The picture is copied row by row. The compositor has finished drawing it (glFinish for software renderers).
++bool CDRMRenderer::copyPixels(SP<IBuffer> from, SP<IBuffer> to) {
++    const auto FROM = from->dmabuf();
++    const auto TO   = to->dmabuf();
++
++    if (FROM.planes != 1 || TO.planes != 1 || FROM.size != TO.size || FROM.size.x < 1 || FROM.size.y < 1)
++        return false;
++
++    const size_t W = FROM.size.x;
++    const size_t H = FROM.size.y;
++
++    auto [src, srcFmt, srcLen] = from->beginDataPtr(GBM_BO_TRANSFER_READ);
++    if (!src) {
++        from->endDataPtr();
++        return false;
++    }
++
++    auto [dst, dstFmt, dstLen] = to->beginDataPtr(GBM_BO_TRANSFER_WRITE);
++
++    // the same format, four bytes for a pixel; a screen does not care when the fourth one is only called "unused" in the copy
++    auto fourBytes = [](uint32_t f) {
++        return f == DRM_FORMAT_XRGB8888 || f == DRM_FORMAT_ARGB8888 || f == DRM_FORMAT_XBGR8888 || f == DRM_FORMAT_ABGR8888 || f == DRM_FORMAT_XRGB2101010 ||
++            f == DRM_FORMAT_ARGB2101010 || f == DRM_FORMAT_XBGR2101010 || f == DRM_FORMAT_ABGR2101010;
++    };
++    const bool SAME = srcFmt == dstFmt || (srcFmt == DRM_FORMAT_ARGB8888 && dstFmt == DRM_FORMAT_XRGB8888) || (srcFmt == DRM_FORMAT_ABGR8888 && dstFmt == DRM_FORMAT_XBGR8888);
++    const bool GOOD = dst && SAME && fourBytes(srcFmt) && srcLen / H >= W * 4 && dstLen / H >= W * 4;
++
++    if (GOOD) {
++        for (size_t y = 0; y < H; ++y)
++            memcpy(dst + y * (dstLen / H), src + y * (srcLen / H), W * 4);
++    }
++
++    to->endDataPtr();
++    from->endDataPtr();
++    return GOOD;
++}
++
+ CDRMRenderer::SBlitResult CDRMRenderer::blit(SP<IBuffer> from, SP<IBuffer> to, SP<CDRMRenderer> primaryRenderer, int waitFD) {
+     if (!from || !to) {
+         backend->log(AQ_LOG_ERROR, "EGL (blit): null source or destination buffer");
+         return {};
+     }
+ 
++    if (software && copyPixels(from, to))
++        return {.success = true};
++
+     CEglContextGuard eglContext(*this);
+ 
+     if (from->dmabuf().size != to->dmabuf().size) {
+--- a/src/backend/drm/Renderer.hpp
++++ b/src/backend/drm/Renderer.hpp
+@@ -104,6 +104,9 @@
+ 
+         int                                                    drmFD = -1;
+ 
++        // PrivOS: made from a GBM device because EGL has no device for the card: the processor draws
++        bool                                                   software = false;
++
+         struct SBlitResult {
+             bool               success = false;
+             std::optional<int> syncFD;
+@@ -172,6 +175,7 @@
+ 
+         EGLImageKHR                                           createEGLImage(const SDMABUFAttrs& attrs);
+         bool                                                  verifyDestinationDMABUF(const SDMABUFAttrs& attrs);
++        bool                                                  copyPixels(Hyprutils::Memory::CSharedPointer<IBuffer> from, Hyprutils::Memory::CSharedPointer<IBuffer> to);
+         void                                                  waitOnSync(int fd);
+         int                                                   recreateBlitSync();
+ 

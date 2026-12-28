@@ -1,0 +1,11 @@
+#!/bin/bash
+# IPRoute2-7.1.0
+# PKG: IPRoute2-7.1.0
+sed -i /ARPD/d Makefile
+rm -fv man/man8/arpd.8
+
+make NETNS_RUN_DIR=/run/netns
+
+make SBINDIR=/usr/sbin install
+
+install -vDm644 COPYING README* -t /usr/share/doc/iproute2-7.1.0

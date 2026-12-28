@@ -1,0 +1,26 @@
+# The build tree and everything it makes. Nothing of this is published: `python3 -I lfs/tools/release.py export DIR` copies
+# exactly the files that belong into the repository (an allowlist) and checks them for private data.
+/lfs/rootfs/
+/lfs/stage/
+/lfs/stage-nm/
+/lfs/book/
+/lfs/tmp-*/
+/lfs/*.img
+/lfs/*.update
+/lfs/*.log
+/lfs/*.png
+/lfs/chain.rc
+/lfs/firmware-missing.txt
+/dist/
+/site/public/
+# Work in progress that is not published yet (the vault format and the file manager prototype). It joins the allowlist of
+# lfs/tools/release.py when it is finished and part of the image.
+/vault/
+__pycache__/
+*.pyc
+*.part
+*.swp
+*~
+# Hidden folders are the local state of some program (an editor, for example), never part of the project.
+/.*/
+!/.github/
