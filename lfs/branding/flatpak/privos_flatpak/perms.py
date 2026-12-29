@@ -18,7 +18,7 @@ LEVELS = ("low", "medium", "high", "critical")
 KNOWN = {
     ("shared", "network"): ("network", "medium"),
     ("shared", "ipc"): ("ipc", "low"),
-    ("sockets", "x11"): ("x11", "high"),
+    ("sockets", "x11"): ("x11", "low"),                     # (PrivOS has no X11 server; an app that knows nothing else: see describe)
     ("sockets", "fallback-x11"): ("x11-fallback", "low"),
     ("sockets", "wayland"): ("wayland", "low"),
     ("sockets", "pulseaudio"): ("audio", "medium"),
@@ -45,6 +45,11 @@ FILESYSTEMS = {
     "host": ("fs-host", "critical"), "home": ("fs-home", "critical"), "host-os": ("fs-host-os", "high"),
     "host-etc": ("fs-host-etc", "high"), "host-root": ("fs-host", "critical"),
 }
+# the sockets and files with which the desktop itself is run: whoever has one of them sees the whole screen, answers questions for you or starts programs
+DESKTOP = tuple("xdg-run/" + x for x in ("hypr", "wayland-", "bus", "dbus", "systemd", "quickshell", "privos"))
+# where it is written what the desktop starts, or what an app may do: whoever may change something there starts programs, too, a little later
+STARTS = ("xdg-config", "xdg-data", "~/.local")
+STARTS_IN = ("xdg-config/hypr", "xdg-config/kitty", "xdg-config/privos", "xdg-data/dbus-1", "xdg-data/flatpak", "~/.bash", "~/.profile", "~/.local/bin")
 XDG = ("xdg-desktop", "xdg-documents", "xdg-download", "xdg-music", "xdg-pictures", "xdg-public-share", "xdg-templates", "xdg-videos")
 BUS_ESCAPE = {"org.freedesktop.Flatpak": ("escape", "critical"), "org.freedesktop.secrets": ("secrets", "high"),
               "org.freedesktop.impl.portal.PermissionStore": ("permission-store", "medium")}
@@ -99,6 +104,16 @@ def fs_item(raw):
     head = path.split("/")[0]
     if head in XDG:
         return "fs-xdg", "medium" if mode == "ro" else "high", path, mode
+    if path == "xdg-run" or path.startswith(DESKTOP) or path == "/run" or path.startswith("/run/"):
+        return "escape", "critical", path, mode
+    place = path.rstrip("/")
+    for long, short in (("~/.config", "xdg-config"), ("~/.local/share", "xdg-data")):
+        if place == long or place.startswith(long + "/"):
+            place = short + place[len(long):]
+    if mode != "ro" and (place in STARTS or place.startswith(STARTS_IN)):
+        return "escape", "critical", path, mode
+    if path.startswith("xdg-run/pipewire-"):                # the socket of the sound server: more than a file
+        return "pipewire", "medium", path, mode
     if path.startswith(("~/", "/")) or path == "~":
         return "fs-path", "medium" if mode == "ro" else "high", path, mode
     return "fs-other", "medium", path, mode
@@ -107,12 +122,16 @@ def fs_item(raw):
 def describe(eff):
     """Effective permissions -> a list of {id, level, arg, mode} the window turns into sentences, worst first."""
     out = []
+    wayland = {"wayland", "inherit-wayland-socket"} & set(eff["context"].get("sockets", []))
     for group in ("shared", "sockets", "devices", "features"):
         for v in eff["context"].get(group, []):
             if v.startswith("!"):
                 continue
             pid, level = KNOWN.get((group, v), ("other-" + group, "medium"))
-            out.append({"id": pid, "level": level, "arg": v if pid.startswith("other") else "", "mode": "", "ov": [OV_KIND[group], v]})
+            only = pid in ("x11", "x11-fallback") and not wayland        # it has no window in PrivOS, so it will hardly start
+            if only:
+                pid, level = "x11", "medium"
+            out.append({"id": pid, "level": level, "arg": v if pid.startswith("other") else "", "mode": "only" if only else "", "ov": [OV_KIND[group], v]})
     for raw in eff["context"].get("filesystems", []):
         if raw.startswith("!"):
             continue

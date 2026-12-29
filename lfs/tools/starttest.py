@@ -10,7 +10,7 @@ shows must be what the code draws). Screenshots go to OUTDIR; the first failure 
 Hermetic: the VM's network is QEMU "restrict=on" (no contact with the outside, Tor cannot bootstrap).
 At the end the whole disk image is searched for a marker that was only ever written inside a Private session (it must
 not be there) and for a control marker written to the normal disk (it must be there: proves the search works)."""
-import os, sys, time
+import os, re, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from vmdrive import VM
@@ -285,7 +285,8 @@ try:
     ok('Desktop: Hyprland and the shell run as user', took is not None, 'after %.0f s' % (took or 0))
     procs = tty1_procs(vm)
     print(procs, flush=True)
-    ok('the session runs on tty1 (started by the start screen)', took is not None and 'Hyprland' in procs)
+    # (privos-desktop waits there; whoever belongs to the console could read what is typed in every window: privos-session.c)
+    ok('the start screen has started it on tty1, but nothing of the desktop belongs to that console', took is not None and 'user     privos-desktop' in procs and 'Hyprland' not in procs and 'dbus' not in procs, procs)
     ok('Desktop: the purple wallpaper', wallpaper_ok(vm, 'desktop', ''))
     memline(vm, 'Desktop', 'user')
     out = vm.sh('cat /run/privos/role; ' + RULES)
@@ -372,8 +373,9 @@ try:
     took = wait_session(vm, 'user', 90)
     out = vm.sh('cat /run/privos/role; ' + RULES)
     ok('... and it is the Desktop then', took is not None and wallpaper_ok(vm, 'desktop-again', '') and out.split()[:3] == ['desktop', '1', '0'], out.replace('\n', ' '))
-    vm.sh("pkill -TERM -u user -x Hyprland; sleep 3; echo ended")
-    look(vm, 'menu-after-desktop-again', menu(0), [STATUS], tries=20, wait=1.0)
+    vm.sh('systemctl restart getty@tty1; echo gone')
+    out = vm.sh('for i in $(seq 20); do pgrep -u user -x "Hyprland|quickshell|dbus-daemon" > /dev/null || break; sleep .5; done; ps -u user -o comm= | tr "\\n" " "; echo')
+    ok('the console is taken away from a desktop: it ends, and the menu is back', not re.search('Hyprland|quickshell|dbus|pipewire', out) and look(vm, 'menu-after-desktop-again', menu(0), [STATUS], tries=20, wait=1.0), out)
 
     # ---------------------------------------------------------------- Fallbacks
     ok('serial login again', serial_login(vm, 'root'))
@@ -384,6 +386,19 @@ try:
     ok('broken start screen code: after three tries the plain text login takes over', 'agetty' in procs)
     vm.sh("cp /root/start.py.good /usr/lib/privos/ui/start.py; rm -rf /usr/lib/privos/ui/__pycache__; systemctl restart getty@tty1; sleep 3; echo fixed")
     ok('fixed code: menu again (Desktop preselected, it was the last one)', look(vm, 'menu-fixed', menu(0), [STATUS], tries=12))
+
+    # ---------------------------------------------------------------- switched off while the desktop is there
+    vm.key('ret')
+    time.sleep(1.5)
+    vm.type(PW, fast=True)
+    vm.key('ret')
+    took = wait_session(vm, 'user', 90)
+    time.sleep(5)
+    t = time.time()
+    vm.send('systemctl poweroff\r')
+    while vm.p.poll() is None and time.time() - t < 120:
+        time.sleep(.2)
+    ok('switched off from the desktop: that takes a few seconds', took is not None and vm.p.poll() is not None and time.time() - t < 25, '%.1f s' % (time.time() - t))
 finally:
     try:
         vm.close()

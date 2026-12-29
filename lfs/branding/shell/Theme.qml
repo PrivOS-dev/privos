@@ -67,6 +67,7 @@ Singleton {
     readonly property string iconVolumeOff: glyph(0xF0581)
     readonly property string iconMic: glyph(0xF036C)
     readonly property string iconMicOff: glyph(0xF036D)
+    readonly property string iconCast: glyph(0xF1483)            // a screen with an arrow: somebody sees it
     readonly property var iconWifi: [glyph(0xF091F), glyph(0xF0922), glyph(0xF0925), glyph(0xF0928)]     // Wi-Fi with 1 to 4 bars
     readonly property string iconWifiNone: glyph(0xF092F)       // Wi-Fi on, not connected
     readonly property string iconWifiOff: glyph(0xF092D)        // Wi-Fi off

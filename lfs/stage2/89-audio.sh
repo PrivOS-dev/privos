@@ -38,5 +38,32 @@ monitor.alsa.rules = [
     actions = { update-props = { session.suspend-timeout-seconds = 1 } }
   }
 ]
+
+# An app from Flathub can ask for a connection of its own to PipeWire (Discord and OBS do), for sound: it may play, record and look, but change nothing that is not its own.
+# Two things are not there for it at all, whatever it calls itself (WirePlumber alone would show them, and an app that says it is a "Manager" could do everything):
+# - the pictures of a shared screen: they are for the app that you have chosen, which gets them through the portal (stage3/pipewire-1.6.12-privos.patch sees to it as well);
+# - the parts with which PipeWire makes something in its own process for others: what happens there is outside of the sandbox.
+access.permission-managers = [
+  {
+    name = "sandbox"
+    default_permissions = "rx"
+    rules = [
+      { matches = [ { media.class = "Video/Source" } ], actions = { set-permissions = "-" } }
+      { matches = [ { factory.type.name = "!null", factory.name = "!~(client-node|link-factory)" } ], actions = { set-permissions = "-" } }
+    ]
+  }
+]
+access.rules = [
+  {
+    matches = [ { access = "flatpak" }, { access = "restricted" } ]
+    actions = { update-props = { permission_manager_name = "sandbox" } }
+  }
+]
+EOT
+# The same for programs that speak PulseAudio: nobody can make the sound server load parts. Some of them write to a file, listen in the network or make a connection:
+# an app without internet would have some that way.
+install -d /etc/pipewire/pipewire-pulse.conf.d
+cat > /etc/pipewire/pipewire-pulse.conf.d/50-privos.conf <<'EOT'
+pulse.properties = { pulse.allow-module-loading = false }
 EOT
 echo "audio: ok ($(ls /usr/share/sounds/privos/stereo | wc -l) sounds, $(ls -d /usr/share/alsa/ucm2/conf.d/* | wc -l) ucm drivers)"

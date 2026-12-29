@@ -4,10 +4,13 @@
 #   /usr/lib/privos/privos-portal     the backend: passes every question on to the shell (Portal.qml makes the windows) and says that the desktop is dark
 #   /usr/bin/fusermount3              no setuid program, and it mounts nothing itself: it asks the root side for the one place that is needed,
 #   /usr/lib/privos/docs-mount        the root side: mounts /run/user/UID/doc, where an app finds the files that were chosen for it, and nothing else
+# Sharing the screen (Discord and the like) is the work of xdg-desktop-portal-hyprland (stage3 L-020), only that part of it: the question and the red sign in the
+# bar are the shell's (CastCard.qml, Casting.qml).
 # Not in the Private session: there are no apps in a sandbox, and the guest is not in the group that may ask.
 set -euo pipefail
 B=/recipes/branding/portal
 [ -x /usr/libexec/xdg-desktop-portal ] && [ -x /usr/libexec/xdg-document-portal ] || { echo "portal: run ./stage3.sh K first" >&2; exit 1; }
+[ -x /usr/libexec/xdg-desktop-portal-hyprland ] || { echo "portal: run ./stage3.sh L first" >&2; exit 1; }
 F="-std=gnu11 -O2 -Wall -Wextra -Werror -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fcf-protection -fPIE -pie -Wl,-z,relro,-z,now,-z,noexecstack -s"
 gcc $F -o /usr/lib/privos/privos-portal $B/privos-portal.c $(pkg-config --cflags --libs gio-unix-2.0 json-glib-1.0)
 gcc $F -o /usr/bin/fusermount3 $B/fusermount3.c
@@ -22,14 +25,26 @@ DBusName=org.freedesktop.impl.portal.desktop.privos
 Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Notification;
 UseIn=Hyprland
 EOT
-# (this name goes before portals.conf when the desktop is Hyprland; Hyprland's own file names two backends that are not here)
-printf '[preferred]\ndefault=privos\n' > /usr/share/xdg-desktop-portal/hyprland-portals.conf
+# (it could do more: screenshots, key presses and the control of mouse and keyboard are given to no app, so they are not named here)
+cat > /usr/share/xdg-desktop-portal/portals/hyprland.portal <<'EOT'
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.hyprland
+Interfaces=org.freedesktop.impl.portal.ScreenCast;
+UseIn=Hyprland
+EOT
+# (this name goes before portals.conf when the desktop is Hyprland)
+printf '[preferred]\ndefault=privos\norg.freedesktop.impl.portal.ScreenCast=hyprland\n' > /usr/share/xdg-desktop-portal/hyprland-portals.conf
 cat > /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.privos.service <<'EOT'
 [D-BUS Service]
 Name=org.freedesktop.impl.portal.desktop.privos
 Exec=/usr/lib/privos/privos-portal
 EOT
-chmod 644 /usr/share/xdg-desktop-portal/portals/privos.portal /usr/share/xdg-desktop-portal/hyprland-portals.conf /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.privos.service
+cat > /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.hyprland.service <<'EOT'
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.hyprland
+Exec=/usr/libexec/xdg-desktop-portal-hyprland
+EOT
+chmod 644 /usr/share/xdg-desktop-portal/portals/{privos,hyprland}.portal /usr/share/xdg-desktop-portal/hyprland-portals.conf /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.{privos,hyprland}.service
 
 cat > /etc/systemd/system/privos-docs.socket <<'EOT'
 [Unit]

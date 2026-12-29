@@ -19,6 +19,7 @@ fi
 # Private session (the guest): temporary files go to its RAM home as well
 if [ "$(id -un)" = guest ]; then export TMPDIR=$HOME/tmp; mkdir -p "$TMPDIR"; fi
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland
+export ELECTRON_OZONE_PLATFORM_HINT=auto       # apps built with Electron before version 38 look for X11 without it, and there is none here
 export LIBSEAT_BACKEND=seatd
 # Flatpak apps (docs/FLATPAK.md): their desktop entries and icons are exported into the user's installation, and the launcher finds
 # them through XDG_DATA_DIRS. The two folders are made now, empty: the shell can only watch a folder that exists when it starts, and an
@@ -45,6 +46,6 @@ unset _dl
 if [ "$(id -un)" = guest ]; then export MESA_SHADER_CACHE_MAX_SIZE=64M; else export MESA_SHADER_CACHE_MAX_SIZE=256M; fi
 # privos-session starts Hyprland and looks after it: who draws (the graphics card or the processor), and what happens when it crashes (docs/HARDWARE.md).
 # The shell (notifications, tray) needs a D-Bus session bus; there is no PAM/logind session that would start one.
+# --apart: nothing of the desktop belongs to this text console. Who does could switch its keyboard on again and read what is typed in every window (privos-session.c).
 session=/usr/lib/privos/privos-session
-[ -x "$session" ] || session=Hyprland
-if command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- "$session"; else exec "$session"; fi
+exec "$session" --apart dbus-run-session --dbus-daemon=/usr/lib/privos/session-bus -- "$session"

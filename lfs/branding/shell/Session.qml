@@ -10,6 +10,7 @@ Singleton {
     property string shot: ""                 // the screenshot whose card is shown (Shot.qml)
     property string shotEdit: ""             // the picture that is open in the editor
     property bool musicOpen: false           // the music card (MediaPanel.qml)
+    property bool castOpen: false            // the card that says who sees the screen (CastPanel.qml)
     property bool settingsOpen: false
     property bool appsOpen: false            // the Apps window (Apps.qml)
     property string appsPage: "discover"     // discover, installed, updates, downloads or sources

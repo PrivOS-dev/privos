@@ -110,7 +110,11 @@ An image by hand is checked against `UPDATE` and `UPDATE.sig` next to it, or `SH
 
 ## Not covered
 
-The boot loader itself (GRUB's core in the MBR gap and on the EFI partition) stays the old one. The file system layout stays. Programs that somebody built from source and that need a library of the old version have to be
+With Secure Boot (`privos-secureboot`) every file that GRUB reads has a signature next to it (`FILE.sig`). Where the update goes on writing at a menu, it starts from what is signed: somebody could have changed the file while the computer was off. `grub.cfg` and `builds.cfg` are exchanged so that the
+power can go at any moment: the old one stays as `grub.old.cfg` / `builds.old.cfg` with its signature until the new pair is there, and the first menu inside of the loader tries both. A version from before
+Secure Boot does not know that: when it runs next to a newer one and changes `builds.cfg`, that file has no signature, and the menu takes the list from before (`builds.old.cfg`).
+
+The boot loader itself (GRUB's core in the MBR gap and on the EFI partition) stays the old one; with Secure Boot, *Renew* in the settings puts in the one of the version that runs. The file system layout stays. Programs that somebody built from source and that need a library of the old version have to be
 built again.
 
 Tests: `tools/updatetest.py` (`--host`: every row of the table and the power cut after every step; with one or two images: in a VM) and

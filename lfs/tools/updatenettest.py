@@ -461,6 +461,13 @@ def vm(img, update, out, window_only=False):
 def terminal(v):
     """as the desktop user in a terminal: every step, and what must not work"""
     s = v.ask('status')
+    ours = os.path.join(os.path.dirname(HERE), 'branding', 'update')
+    if os.path.exists(ours + '/release.pem'):            # (the project has a key: every image has its public half)
+        pem, conf = (open(ours + f, encoding='utf-8').read() for f in ('/release.pem', '/update.conf'))
+        check('the image has the key that signs the releases, and the address of the project', s['key'] is True and v.sh('cat /usr/share/privos/release.pem').split() == pem.split()
+              and 'SOURCE=' + s['source'] in conf.split('\n') and not v.log(), s)
+        v.sh('mv /usr/share/privos/release.pem /tmp/release.pem.kept')
+        s = v.ask('status')
     check('an image without a key: it says so and asks nobody', s.get('ok') and s['key'] is False and v.ask('check').get('error') == 'no-key' and not v.log(), s)
     v.key()
     check('nothing asks by itself', not v.log() and 'privos-test' not in v.sh('cat /tmp/names.log 2>/dev/null'))

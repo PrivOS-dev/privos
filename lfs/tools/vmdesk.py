@@ -47,10 +47,16 @@ class Desk:
         self.run("base64 -d /tmp/put.b64 > '%s' && chmod %s '%s'" % (path, mode, path), show=False)
 
     def get(self, path, timeout=120):
-        """File out of the VM (base64 over the serial console) -> bytes"""
-        out = self.vm.sh("echo BEGIN-OF''-FILE; base64 -w0 '%s'; echo; echo END-OF''-FILE" % path, timeout=timeout)       # (the console also shows the command)
-        m = re.search(r'BEGIN-OF-FILE\s+([A-Za-z0-9+/=]*)\s*END-OF-FILE', out)
-        return base64.b64decode(m.group(1)) if m else b''
+        """File out of the VM (base64 over the serial console) -> bytes, b'' if there is none"""
+        for _ in range(3):                                             # (the kernel writes to this console, too: a message in the middle of the file, and it has to come once more)
+            out = self.vm.sh("echo BEGIN-OF''-FILE; base64 -w0 '%s'; echo; echo END-OF''-FILE" % path, timeout=timeout)   # (the console also shows the command)
+            m = re.search(r'BEGIN-OF-FILE\s+([A-Za-z0-9+/=]*)\s*END-OF-FILE', out)
+            if m:
+                return base64.b64decode(m.group(1))
+            if 'No such file' in out:
+                break
+            print('      (%s did not come through the console: %s)' % (path, ' '.join(l for l in out.splitlines() if len(l) < 200)[-300:]), flush=True)
+        return b''
 
     # ---- boot, login, desktop
     def boot(self, password=PW):
@@ -58,13 +64,17 @@ class Desk:
         self.run('echo "user:%s" | chpasswd' % password, show=False)
         return ok
 
-    def start_desktop(self, role=None, wait=16, env=''):
+    def start_desktop(self, role=None, wait=16, env='', login=False):
         """role='gateway': choose the Gateway role first (what the start screen's Gateway card does). env: variables for the session
-        ('NAME=value NAME=value'), for instance AQ_DRM_DEVICES to choose the graphics card."""
+        ('NAME=value NAME=value'), for instance AQ_DRM_DEVICES to choose the graphics card. login=True: as the start screen does it, through login
+        (su takes the text console away from what it starts, login does not); there is no /tmp/desktop.log then."""
         if role == 'gateway':
             self.run('/usr/lib/privos/role start gateway; cat /run/privos/role')
         # (-f: after a first session the console still counts as used, and openvt would do nothing at all)
-        self.run("openvt -f -s -c 2 -- sh -c 'su - user -c \"%s\" > /tmp/desktop.log 2>&1'; sleep %d; echo started" % (('env %s ' % env if env else '') + 'privos-desktop', wait))
+        if login:
+            self.run('openvt -f -s -c 2 -- env PRIVOS_START=desktop %s /bin/login -p -f user; sleep %d; echo started' % (env, wait))
+        else:
+            self.run("openvt -f -s -c 2 -- sh -c 'su - user -c \"%s\" > /tmp/desktop.log 2>&1'; sleep %d; echo started" % (('env %s ' % env if env else '') + 'privos-desktop', wait))
         for _ in range(30):
             out = self.run("pgrep -u user -x Hyprland >/dev/null && pgrep -u user -x quickshell >/dev/null && echo UP || echo down", 15, show=False)
             if 'UP' in out:

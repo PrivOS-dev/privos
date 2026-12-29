@@ -76,10 +76,12 @@ Singleton {
         switch (p.id) {
         case "network": return I18n.tr("Can use the network (on PrivOS through Tor)");
         case "ipc": return I18n.tr("Shares memory with your other programs (faster drawing)");
-        case "x11": return I18n.tr("Shows its windows with the old X11 system, which lets it watch other X11 windows");
+        case "x11": return p.mode === "only" ? I18n.tr("Shows its windows only with the old X11 system, which PrivOS does not have: it will probably not start")
+                                             : I18n.tr("Knows the old X11 system, too. PrivOS does not have it, so this opens nothing");
         case "x11-fallback": return I18n.tr("Uses X11 only when Wayland is missing");
         case "wayland": return I18n.tr("Shows its windows on the desktop");
         case "audio": return I18n.tr("Can play sound and listen to the microphone");
+        case "pipewire": return I18n.tr("Can also reach the sound system directly: play sound, listen to the microphone and to other programs");
         case "gpu": return I18n.tr("Can use the graphics card");
         case "devices-all": return I18n.tr("Can use all devices: cameras, USB, drives and more");
         case "kvm": return I18n.tr("Can use virtual machine acceleration (KVM)");

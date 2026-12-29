@@ -1,15 +1,17 @@
 import QtQuick
 import QtQuick.Layouts
 
-// Settings > Privacy and security: what opens the encrypted disk at the start: key sticks, the passphrase, the emergency code. See Keystick.qml.
+// Settings > Privacy and security: what opens the encrypted disk at the start: key sticks, the passphrase, the chip of this computer, the emergency code. See Keystick.qml.
 SetCard {
     id: card
-    property string form: ""                // what is being done: "make" | "code" | "write" (the new code is shown) | "phrase" | "remove" | "pulled"
+    property string form: ""                // what is being done: "make" | "code" | "write" (the new code is shown) | "phrase" | "chip" | "remove" | "pulled"
     property int slot: -1                   // ... with which of the ways
     property string pull: "nothing"
     readonly property bool encrypted: Keystick.now.encrypted === true
     readonly property bool hasStick: Keystick.ways.some(w => w.kind === "stick" || w.kind === "both")
     readonly property bool hasCode: Keystick.ways.some(w => w.kind === "code")
+    readonly property bool hasChip: Keystick.ways.some(w => w.kind === "chip")
+    readonly property bool hasPhrase: Keystick.ways.some(w => w.kind === "phrase")
 
     visible: Keystick.access
     title: I18n.tr("Key of the disk")
@@ -33,12 +35,21 @@ SetCard {
     function nameOf(way) {
         const name = way.name !== "" ? way.name : I18n.tr("USB stick");
         return way.kind === "stick" ? I18n.tr("Key stick: %1").arg(name) : way.kind === "both" ? I18n.tr("Key stick and passphrase: %1").arg(name)
-             : way.kind === "code" ? I18n.tr("Emergency code") : I18n.tr("Passphrase");
+             : way.kind === "code" ? I18n.tr("Emergency code") : way.kind === "chip" ? I18n.tr("Chip of this computer and passphrase") : I18n.tr("Passphrase");
+    }
+    function chipSays(works) {
+        switch (works) {
+        case "ok": return I18n.tr("It opens the disk in this computer only.");
+        case "locked": return I18n.tr("Too many wrong passphrases: the chip takes a break.");
+        case "changed": return I18n.tr("It does not open the disk any more: this computer starts differently than then. Secure Boot or its keys have changed. If that was you, renew it.");
+        case "other": return I18n.tr("It does not open the disk any more: the chip was cleared, or it is another one. Renew it.");
+        }
+        return I18n.tr("The chip does not answer. It may be switched off in the UEFI.");
     }
     function aboutOf(way) {
         const made = way.made > 0 ? I18n.tr("Made on %1.").arg(new Date(way.made * 1000).toLocaleDateString(Qt.locale(I18n.lang === "de" ? "de_DE" : "en_GB"), I18n.lang === "de" ? "d. MMMM yyyy" : "d MMMM yyyy")) : "";
-        return [made, way.here ? I18n.tr("It is plugged in.") : "", way.kind === "code" ? I18n.tr("For the day the stick is lost or broken: it is typed at the start instead.")
-              : way.kind === "phrase" && card.hasStick ? I18n.tr("It opens the disk without the stick. Remove it if PrivOS should start only with the stick.") : ""]
+        return [made, way.here ? I18n.tr("It is plugged in.") : "", way.kind === "code" ? I18n.tr("For the day when nothing else opens the disk: it is typed at the start.")
+              : way.kind === "chip" ? card.chipSays(way.works) : way.kind === "phrase" && card.hasStick ? I18n.tr("It opens the disk without the stick. Remove it if PrivOS should start only with the stick.") : ""]
             .filter(t => t !== "").join(" ");
     }
 
@@ -50,12 +61,13 @@ SetCard {
             title: card.nameOf(modelData)
             hint: card.aboutOf(modelData)
             GwButton { visible: modelData.kind === "phrase"; label: I18n.tr("Change ..."); tint: Theme.accent; onClicked: card.begin("phrase", modelData.slot) }
+            GwButton { visible: modelData.kind === "chip" && Keystick.chip === "ok"; label: I18n.tr("Renew ..."); tint: Theme.accent; onClicked: card.begin("chip", modelData.slot) }
             GwButton { visible: modelData.kind === "code"; label: I18n.tr("New code ..."); tint: Theme.accent; onClicked: card.begin("code", modelData.slot) }
             GwButton {
                 visible: modelData.kind !== "code" && Keystick.ways.length > 1
                 label: I18n.tr("Remove ...")
                 tint: Theme.amber
-                onClicked: card.begin("remove", modelData.slot)
+                onClicked: card.begin(modelData.kind === "chip" ? "phrase" : "remove", modelData.slot)         // (instead of the chip the passphrase alone opens it again)
             }
         }
     }
@@ -64,6 +76,15 @@ SetCard {
         title: I18n.tr("Emergency code")
         hint: I18n.tr("There is none yet. It opens the disk when a stick is lost or a passphrase is forgotten.")
         GwButton { label: I18n.tr("Make ..."); tint: Theme.accent; onClicked: card.begin("code", -1) }
+    }
+    SetRow {
+        visible: card.encrypted && !card.hasChip
+        title: I18n.tr("The chip of this computer")
+        hint: Keystick.chip === "none" || Keystick.chip === "failed" ? I18n.tr("There is none (TPM 2.0), or it is switched off in the UEFI.")
+            : Keystick.chip === "blind" ? I18n.tr("There is one, but it learns nothing about the start of this computer. That takes a start with UEFI.")
+            : Keystick.chip === "locked" ? card.chipSays("locked")
+            : I18n.tr("With it your passphrase opens the disk in this computer only, and nobody can try many of them.") + (card.hasCode ? "" : " " + I18n.tr("Make an emergency code first: a chip can break, too."))
+        GwButton { visible: Keystick.chip === "ok" && card.hasCode; label: I18n.tr("Set up ..."); tint: Theme.accent; onClicked: card.begin("chip", -1) }
     }
     SetRow {
         visible: card.encrypted
@@ -94,7 +115,7 @@ SetCard {
         active: card.encrypted && card.form !== ""
         visible: active
         sourceComponent: card.form === "make" ? makeForm : card.form === "code" ? codeForm : card.form === "write" ? writeForm : card.form === "phrase" ? phraseForm
-                       : card.form === "remove" ? removeForm : pulledForm
+                       : card.form === "chip" ? chipForm : card.form === "remove" ? removeForm : pulledForm
     }
 
     // the end of every form: what opens the disk now, if no plugged-in stick does; root's password, once; the button
@@ -257,9 +278,26 @@ SetCard {
     Component {
         id: phraseForm
         ColumnLayout {
+            id: change
+            readonly property bool instead: Keystick.ways.some(w => w.slot === card.slot && w.kind === "chip")
             spacing: 10
+            Line { visible: change.instead; text: I18n.tr("Instead of the chip a passphrase alone opens the disk then, in every computer. It may be the one you have now.") }
             Twice { id: twice }
-            Go { ready: twice.ready; label: I18n.tr("Change"); onFire: req => Keystick.ask(Object.assign(req, { do: "phrase", new: twice.value, slot: card.slot })) }
+            Go { ready: twice.ready; label: change.instead ? I18n.tr("Remove the chip") : I18n.tr("Change"); onFire: req => Keystick.ask(Object.assign(req, { do: "phrase", new: twice.value, slot: card.slot })) }
+        }
+    }
+    Component {
+        id: chipForm
+        ColumnLayout {
+            spacing: 10
+            Line {
+                text: I18n.tr("The start asks for the passphrase as ever, but only the chip of this computer knows the rest of the key. It counts wrong passphrases and takes a break when there are too many.")
+                      + (card.hasPhrase ? " " + I18n.tr("After that the passphrase you have now opens nothing on its own. You can take the same one again.") : "")
+            }
+            Line { text: I18n.tr("Keep the emergency code: it is needed when the chip breaks, when Secure Boot or its keys change, and sometimes after an update of the UEFI. Then renew the chip here.") }
+            Line { visible: SecureBoot.access && ["ready", "keys", "switch", "restart"].indexOf(SecureBoot.how) >= 0; color: Theme.amber; text: I18n.tr("If you want Secure Boot, too, turn it on first. The chip notices the change and would have to be renewed.") }
+            Twice { id: twice }
+            Go { ready: twice.ready; label: card.hasChip ? I18n.tr("Renew") : I18n.tr("Set up"); onFire: req => Keystick.ask(Object.assign(req, { do: "chip", new: twice.value })) }
         }
     }
     Component {

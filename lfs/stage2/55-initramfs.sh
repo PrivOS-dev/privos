@@ -16,6 +16,11 @@ if [ -e /usr/include/libcryptsetup.h ]; then
   gcc -std=gnu11 -O2 -Wall -Wextra -Werror -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fcf-protection -fPIE -pie -Wl,-z,relro,-z,now -s \
     -o /usr/sbin/privos-unlock /recipes/branding/src/privos-unlock.c -lcryptsetup -ljson-c -lcrypto
 fi
+# ... and what asks the chip of the computer (TPM) for it; the settings use it, too (branding/keystick/stick.py)
+if [ -e /usr/include/tss2/tss2_esys.h ]; then
+  gcc -std=gnu11 -O2 -Wall -Wextra -Werror -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fcf-protection -fPIE -pie -Wl,-z,relro,-z,now -s \
+    -o /usr/sbin/privos-tpm /recipes/branding/src/privos-tpm.c -ltss2-esys -ltss2-mu -ltss2-rc -ltss2-tcti-device -lcrypto
+fi
 rm -rf $D/keymaps
 install -d $D/keymaps
 python3 -I -B - > /tmp/keymaps <<'EOT'

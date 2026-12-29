@@ -66,6 +66,13 @@ def units(tmp):
     check('scope: names that are none', all(refused(h, h.start, a, 1) == 'bad-request' for a in ('', '../x', 'a b', '-a', 'a/b', 'a' * 101, 'a\nb', '.a')))
     # ---- is it the app?
     J = h.is_the_app
+    part = ['/usr/lib/privos/bin/flatpak', 'run', '--sandbox', '--env-fd=9', '--unset-env=X', '--share=network', '--runtime=org.x.Platform', '--command=/app/bin/x', 'org.x.Y/x86_64/stable', 'org.x.Z']
+    check('a part of an app that Flatpak\'s portal starts: it is the app that the portal names, whatever is in front of it; only the portal may say it that way',
+          J('org.x.Y', part, '', True) and not J('org.x.Y', part, '') and not J('org.x.Z', part, '', True) and not J('org.x', part, '', True) and not J('org.x.Y', part[:-2], '', True)
+          and not J('org.x.Y', ['bash'] + part[1:], '', True), part)
+    me = subprocess.Popen(['sleep', '5'])
+    check('who has started a process', h.started_by(me.pid) == os.path.realpath('/proc/self/exe') and h.started_by(1 << 29) == '', h.started_by(me.pid))
+    me.kill(); me.wait()
     good = (['flatpak', 'run', 'org.x.Y'], ['/usr/bin/flatpak', 'run', '--branch=stable', '--arch=x86_64', '--command=discord', '--file-forwarding', 'org.x.Y', '@@u', 'x', '@@'], ['flatpak', 'run', '--user', 'org.x.Y'])
     evil = (['flatpak', 'run', 'org.x.Z'], ['flatpak', 'run', '--share=network', 'org.x.Y'], ['flatpak', 'run', '--filesystem=host', 'org.x.Y'], ['/tmp/flatpak', 'run', 'org.x.Y'], ['bash', '-c', 'flatpak run org.x.Y'],
             ['flatpak', 'run', '--command=../../sh', 'org.x.Z', 'org.x.Y'], ['flatpak', 'run'], ['flatpak'], [], ['flatpak', 'run', '--env=LD_PRELOAD=/tmp/x', 'org.x.Y'], ['env', 'LD_PRELOAD=x', 'flatpak', 'run', 'org.x.Y'])
@@ -336,7 +343,7 @@ class Box:
                 pass
         out = self.sh('%s/branding/vpn/vpn-net network; %s/branding/vpn/vpn-net load' % (LFS, LFS))
         if on:
-            net = open('/run/systemd/network/20-privos-vpn.network').read()
+            net = open('/run/systemd/network/20-privos-vpn0.network').read()
             assert 'IPv4RouteLocalnet=yes' in net
             self.sh('ip link add vpn0 mtu 1380 type wireguard; ip addr add 10.0.0.2/32 dev vpn0')
             self.wg('vpn0', self.conf['KEY'], 0, 0x5056, self.server_public, ('198.51.100.9', 51820), '0.0.0.0/0')

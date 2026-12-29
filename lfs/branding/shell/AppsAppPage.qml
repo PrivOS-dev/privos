@@ -40,6 +40,7 @@ AppsPage {
         for (const p of perms.effective) if (!seen[p.id + "|" + p.arg]) out.push({ p: p, allowed: true, added: true });
         return out;
     }
+    readonly property var onlyX11: perms ? perms.own.find(p => p.id === "x11" && p.mode === "only") ?? null : null      // it has no window here
     readonly property bool hasOverride: {
         if (!perms) return false;
         const o = perms.override;
@@ -200,6 +201,7 @@ AppsPage {
             }
         }
     }
+    AppsNote { visible: pg.onlyX11 !== null; text: pg.onlyX11 ? AppsText.perm(pg.onlyX11) + "." : ""; tint: Theme.amber }
     AppsNote { visible: pg.guest && !pg.inst; text: I18n.tr("This is a Private session: nothing can be installed here. Use your own account."); tint: Theme.amber }
 
     // ---- size

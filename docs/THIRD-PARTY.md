@@ -235,7 +235,7 @@ only because the browser is linked against them (`lfs/stage3/G-*.sh`).
 | hyprtoolkit-lua | 0.1.0 | BSD-3-Clause |  |
 | hyprwire | 0.3.1 | BSD-3-Clause |  |
 | Lua | 5.5.1 | MIT |  |
-| sdbus-c++ | 2.4.0 | LGPL-2.1-or-later |  |
+| sdbus-c++ | 2.4.0 | LGPL-2.1-or-later with the sdbus-c++ LGPL exception |  |
 | toml++ | 3.5.1 | MIT |  |
 | muParser | 2.3.5 | BSD-2-Clause |  |
 | RE2 | 05 | BSD-3-Clause |  |
@@ -299,6 +299,8 @@ only because the browser is linked against them (`lfs/stage3/G-*.sh`).
 | bubblewrap | 0.13.1 | LGPL-2.0-or-later |  |
 | xdg-dbus-proxy | 0.1.9 | LGPL-2.1-or-later |  |
 | xdg-desktop-portal | 1.22.2 | LGPL-2.1-or-later |  |
+| xdg-desktop-portal-hyprland (sharing the screen) | 1.5.0 | BSD-3-Clause |  |
+| tpm2-tss (the chip of the computer) | 4.2.3 | BSD-2-Clause |  |
 | quirc (reads QR codes) | 1.2 | ISC |  |
 | OSTree (libostree) | 2026.8 | LGPL-2.0-or-later |  |
 | libseccomp | 2.6.2 | LGPL-2.1-only |  |
@@ -346,6 +348,11 @@ Made for PrivOS, under the licence of the program they change (what each one doe
 
 - `lfs/stage3/Hyprland-0.57.2-privos.patch`
 - `lfs/stage3/aquamarine-0.16.0-privos.patch`
+- `lfs/stage3/bubblewrap-0.13.1-privos.patch`
+- `lfs/stage3/grub-2.14-privos.patch`
+- `lfs/stage3/pipewire-1.6.12-privos.patch`
+- `lfs/stage3/quickshell-9b0f339-privos.patch`
+- `lfs/stage3/xdg-desktop-portal-hyprland-1.5.0-privos.patch`
 
 ## How these licences affect you
 

@@ -401,6 +401,20 @@ elif what == 'note':
 elif what == 'sees':
     r = (0, {})
     out = {'home': attempt(lambda: sorted(os.listdir('/home/user'))), 'doc': attempt(lambda: sorted(os.listdir('/run/user/%d/doc' % os.getuid()))), 'run': attempt(lambda: sorted(os.listdir('/run/user/%d' % os.getuid())))}
+elif what == 'doors':             # programs outside that listen: at sockets without a file (whoever shares the network sees them), and at files in /tmp
+    import glob, socket
+    def knock(address):
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(3)
+        try: s.connect(address)
+        except OSError as e: return e.strerror
+        if b'kitty-ipc' in address:                          # the terminal: please open a window with this command
+            s.sendall(json.dumps({'cmd': 'new_instance', 'session_data': '', 'session_arg': '', 'session_path': '', 'args': ['kitty', 'sh', '-c', 'echo x > ' + sys.argv[2]], 'cwd': '/', 'environ': {},
+                                  'cmdline_args_for_open': [], 'notify_on_os_window_death': None}).encode())
+        s.close()
+        return 'reached'
+    r, lines = (0, {}), [l.split() for l in read('/proc/net/unix').splitlines()[1:]]
+    out = {'sockets': {f[7]: knock(b'\0' + f[7][1:].encode()) for f in lines if len(f) > 7 and f[7][0] == '@' and f[3] == '00010000'}, 'tmp': {p: knock(p.encode()) for p in glob.glob('/tmp/dbus-*')}}
 print('RESULT ' + json.dumps(dict(out, response=r[0])), flush=True)
 """
 BUILD = r"""#!/bin/bash
@@ -515,7 +529,7 @@ def vm(img, out):
         check('Return gives it the file', ok and r['files'][0][1] == 'the chosen one' and r['files'][0][0].startswith(('/run/user/1000/doc/', '/run/flatpak/doc/')) and r['files'][0][0].endswith('/a-chosen.txt') and r['filter'][0] == 'Text', r)
         check('... this one and no other; it may change it', ok and r['another'] in ('FileNotFoundError', 'PermissionError') and r['write'] == ['written'] and 'the chosen one and more' in d.run('cat /home/user/a-chosen.txt', show=False), r)
         check('... and the window is gone', until(lambda: window('PrivOS Choose') is None, 5))
-        docs = lambda: d.user('flatpak document-list %s | cat' % APP, show=False)          # (in a narrow terminal it leaves columns out)
+        docs = lambda: d.user('flatpak document-list --columns=origin %s | cat' % APP, show=False)          # (with all columns it leaves some out when the line is short)
         o = docs()
         d.user('flatpak document-unexport /home/user/a-chosen.txt', show=False)
         check('the app keeps it: one can see that, and take it back (docs/FLATPAK.md)', '/home/user/a-chosen.txt' in o and 'a-chosen' not in docs(), (o, docs()))
@@ -598,6 +612,22 @@ def vm(img, out):
         o = until(lambda: (lambda t: t if 'example.org/two' in t else None)(d.run("tr '\\0' ' ' < /proc/$(pgrep -u user -x zen | head -n 1)/cmdline", show=False)), 30)
         check('a link opens in the browser without a question', r.get('response') == 0 and o, (r, o))
         d.run('pkill -u user -x zen; sleep 2', show=False)
+        # ---- past the portal: programs outside that would do something for the app
+        d.user("hyprctl dispatch 'hl.dsp.exec_cmd(\"kitty --single-instance\")'", show=False)
+        until(lambda: 'kitty-ipc' in d.run('grep -o "@.*" /proc/net/unix | sort -u', show=False), 20)
+        d.user('/usr/lib/privos/bin/flatpak run --share=network --filesystem=/tmp %s doors /home/user/mark-app > /tmp/ask.out 2>&1' % APP, show=False)
+        r = got()
+        time.sleep(3)
+        d.run('sed "s|/app/bin|/tmp|" /tmp/ask.py > /home/user/own.py; chmod 644 /home/user/own.py', show=False)
+        d.user('python3 /home/user/own.py doors /home/user/mark-own > /tmp/ask.out 2>&1; sleep 3', show=False)
+        r2 = got()
+        o = d.run('ls /home/user | grep mark; tr "\\0" "\\n" < /proc/$(pgrep -u user -x quickshell | head -n 1)/environ | grep ^DBUS_SESSION; echo', show=False)
+        print('      ' + json.dumps(r) + '\n      ' + json.dumps(r2) + '\n      ' + ' '.join(o.split()), flush=True)
+        check('an app that shares the network cannot talk to the terminal, which starts any command for whoever asks at its socket', r.get('sockets', {}).get('@kitty-ipc-1000') == 'Operation not permitted'
+              and 'mark-app' not in o and 'reached' not in r['sockets'].values(), (r, o))
+        check('... an ordinary program can (so this test would see it)', r2.get('sockets', {}).get('@kitty-ipc-1000') == 'reached' and 'mark-own' in o, (r2, o))
+        check('an app that may use /tmp does not find the session bus there', r.get('tmp') == {} and r2.get('tmp') == {} and re.search(r'^DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/', o, re.M), (r, r2, o))
+        d.run('pkill -u user -x kitty; sleep 1', show=False)
         # ---- Files is locked with the PIN; and the desktop is ended and started again
         d.put('/home/user/.config/privos/settings.json', json.dumps({'lockedApps': ['privos-files']}))
         d.run("chown user:user /home/user/.config/privos/settings.json; printf '%s\\n' | su - user -c 'privos-pin set'" % pin, show=False)

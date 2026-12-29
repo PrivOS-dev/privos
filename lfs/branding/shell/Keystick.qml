@@ -12,7 +12,8 @@ Singleton {
     property bool wanted: false             // the page is open
     property bool access: false             // this session may ask
     property var now: ({})                  // the last answer
-    readonly property var ways: now.ways ?? []                          // [{slot, kind, name, made, here}]
+    readonly property var ways: now.ways ?? []                          // [{slot, kind, name, made, here, works}]
+    readonly property string chip: now.chip ?? "none"                   // the chip of this computer: "ok" | "locked" | "blind" | "none" | "failed"
     readonly property var sticks: now.sticks ?? []                      // [{path, seq, name, size, why, boots, slot, old}]
     property bool busy: false
     property string message: ""
@@ -33,6 +34,11 @@ Singleton {
         case "full": return I18n.tr("There is no room for another key.");
         case "spare":
         case "last": return I18n.tr("Make an emergency code first. If only sticks open the disk and they break, your data is gone.");
+        case "code": return I18n.tr("Make an emergency code first. If the chip breaks or is cleared, nothing else opens the disk.");
+        case "chip-locked": return I18n.tr("Too many wrong passphrases: the chip takes a break. Try again later.");
+        case "chip-none": return I18n.tr("The chip does not answer.");
+        case "chip-failed":
+        case "chip-blind": return I18n.tr("The chip did not take the key.");
         }
         return I18n.tr("Something went wrong.");
     }
@@ -40,7 +46,7 @@ Singleton {
     function ready(but) { return (now.ready ?? []).some(s => s !== but); }
 
     property string doing: ""
-    // {do: "state" | "make" | "code" | "code-keep" | "phrase" | "remove" | "pulled", password, have, ...}
+    // {do: "state" | "make" | "code" | "code-keep" | "phrase" | "chip" | "remove" | "pulled", password, have, ...}
     function ask(req) {
         if (busy) return;
         busy = true;

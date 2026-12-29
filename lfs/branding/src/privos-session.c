@@ -2,6 +2,7 @@
  * of graphics drivers that fail and comes back after a crash with a bare desktop without the PrivOS shell.
  *
  *     privos-session [HYPRLAND [ARGUMENT ...]]        privos-desktop starts it; default: Hyprland
+ *     privos-session --apart PROGRAM [ARGUMENT ...]   starts a program without the text console that it was called from, and waits for its end
  *
  * 1. It asks who draws: the graphics card or the processor. The root side, privos-graphics, has tried the card at the start of the computer and
  *    remembers when its driver failed (docs/HARDWARE.md). Without an answer everything is left to Mesa.
@@ -11,7 +12,11 @@
  *    locked. When that happens twice in ten minutes, the processor draws from then on. After five times it gives up.
  *
  * The new desktop finds out why it was started again in $XDG_RUNTIME_DIR/privos-again (one line of JSON; the shell reads it, locks the screen if it
- * was locked, says what happened, and removes the file). Exit status: 0 it ended on purpose, 1 there is no desktop. */
+ * was locked, says what happened, and removes the file). Exit status: 0 it ended on purpose, 1 there is no desktop.
+ *
+ * --apart: a program belongs to the text console of its session, and may switch the keyboard of this console on again (the desktop has switched it off). From then on it
+ * would read there everything that is typed in any window, also the password of the lock screen. An app in a sandbox could do that as well: /dev/tty is in every sandbox.
+ * So nothing of the desktop belongs to a console. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -250,8 +255,46 @@ static void note(const struct run *r, const char *why) {
     close(fd);
 }
 
+static int apart(char **argv) {
+    sigset_t s, before;
+    sigemptyset(&s);
+    sigaddset(&s, SIGCHLD);
+    sigaddset(&s, SIGTERM);
+    sigaddset(&s, SIGINT);
+    sigaddset(&s, SIGHUP);
+    sigprocmask(SIG_BLOCK, &s, &before);
+    prctl(PR_SET_NAME, "privos-desktop");               /* (it waits in the place of that script) */
+    pid_t me = getpid(), pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        int fd = open("/dev/null", O_RDONLY);
+        if (getppid() != me || setsid() < 0 || fd < 0 || dup2(fd, 0) < 0)
+            _exit(127);
+        if (fd > 0)
+            close(fd);
+        sigprocmask(SIG_SETMASK, &before, NULL);
+        execvp(argv[0], argv);
+        fprintf(stderr, "privos-session: %s: %s\n", argv[0], strerror(errno));
+        _exit(127);
+    }
+    if (pid < 0) {
+        perror("privos-session: fork");
+        return 1;
+    }
+    for (;;) {
+        int sig = sigwaitinfo(&s, NULL), status;
+        /* the console is gone, or somebody ends the session: everybody there hears it, as if they still belonged to it */
+        if (sig > 0 && sig != SIGCHLD && kill(-pid, sig) != 0)
+            kill(pid, sig);
+        if (waitpid(pid, &status, WNOHANG) == pid)
+            return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
+}
+
 int main(int argc, char **argv) {
     static char *usual[] = {"Hyprland", NULL};
+    if (argc > 2 && !strcmp(argv[1], "--apart"))
+        return apart(argv + 2);
     char **what = argc > 1 ? argv + 1 : usual;
     int count = argc > 1 ? argc - 1 : 1;
     sigset_t s;

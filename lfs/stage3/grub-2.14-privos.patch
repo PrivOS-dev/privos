@@ -1,0 +1,250 @@
+PrivOS: GRUB as the boot loader of a computer with Secure Boot and keys of its own (branding/secureboot).
+- Another system on this computer can be started from the menu: its loader has no signature of ours, the firmware checks it (pgp.c, lockdown.c).
+- With Secure Boot on, GRUB puts the kernel into the memory itself after it has checked it, and starts it. The firmware would want a signature of its own kind,
+  and with that one the kernel could be started without GRUB: with any first program and any command line (loader/efi/linux.c, start_checked_kernel).
+- A kernel does not start when its initramfs was refused or cannot be read. Without this GRUB says so for ten seconds, and starts the kernel alone:
+  the screen stays black (loader/*/linux.c; the pointers that are set to NULL would be freed a second time otherwise).
+- One sentence that everybody understands below the messages about a file that was refused (menu.c).
+
+--- a/grub-core/commands/pgp.c
++++ b/grub-core/commands/pgp.c
+@@ -814,7 +814,7 @@
+ static int sec = 0;
+ 
+ static grub_err_t
+-grub_pubkey_init (grub_file_t io, enum grub_file_type type __attribute__ ((unused)),
++grub_pubkey_init (grub_file_t io, enum grub_file_type type,
+ 		  void **context, enum grub_verify_flags *flags)
+ {
+   grub_file_t sig;
+@@ -822,7 +822,9 @@
+   grub_err_t err;
+   struct grub_pubkey_context *ctxt;
+ 
+-  if (!sec)
++  /* PrivOS: the loader of another system has no signature of ours; the firmware
++     checks it when it is loaded (see kern/lockdown.c).  */
++  if (!sec || (type & GRUB_FILE_TYPE_MASK) == GRUB_FILE_TYPE_EFI_CHAINLOADED_IMAGE)
+     {
+       *flags = GRUB_VERIFY_FLAGS_SKIP_VERIFICATION;
+       return GRUB_ERR_NONE;
+--- a/grub-core/kern/lockdown.c
++++ b/grub-core/kern/lockdown.c
+@@ -48,7 +48,8 @@
+     case GRUB_FILE_TYPE_PXECHAINLOADER:
+     case GRUB_FILE_TYPE_PCCHAINLOADER:
+     case GRUB_FILE_TYPE_COREBOOT_CHAINLOADER:
+-    case GRUB_FILE_TYPE_EFI_CHAINLOADED_IMAGE:
++    /* PrivOS: not GRUB_FILE_TYPE_EFI_CHAINLOADED_IMAGE. The firmware loads such
++       a program itself and refuses it when nobody it trusts has signed it.  */
+     case GRUB_FILE_TYPE_ACPI_TABLE:
+     case GRUB_FILE_TYPE_DEVICE_TREE_IMAGE:
+     case GRUB_FILE_TYPE_FONT:
+--- a/grub-core/loader/efi/linux.c
++++ b/grub-core/loader/efi/linux.c
+@@ -23,6 +23,7 @@
+ #include <grub/fdt.h>
+ #include <grub/linux.h>
+ #include <grub/loader.h>
++#include <grub/lockdown.h>
+ #include <grub/mm.h>
+ #include <grub/types.h>
+ #include <grub/efi/efi.h>
+@@ -33,6 +34,9 @@
+ #include <grub/i18n.h>
+ #include <grub/lib/cmdline.h>
+ #include <grub/verify.h>
++#ifdef __x86_64__
++#include <grub/cpu/efi/memory.h>
++#endif
+ 
+ GRUB_MOD_LICENSE ("GPLv3+");
+ 
+@@ -190,6 +194,102 @@
+ }
+ #endif
+ 
++#ifdef __x86_64__
++typedef grub_efi_status_t (__grub_efi_api *kernel_entry_t) (grub_efi_handle_t, grub_efi_system_table_t *);
++
++/*
++ * PrivOS: this is for Secure Boot.  The firmware loads only programs with a signature of
++ * its own kind inside.  A kernel that has one could be started without GRUB by whoever has
++ * the computer, with any initramfs and any command line, so ours has none.  GRUB has
++ * checked it with its own key (pgp.c), and does here what the firmware does for others:
++ * the parts of the program go to their places, and it is started, under the handle of GRUB
++ * (systemd's stub does the same with the kernel in a unified image).
++ */
++static grub_err_t
++start_checked_kernel (const char *image, grub_size_t size, char *args)
++{
++  const struct linux_arch_kernel_header *lh = (const void *) image;
++  const struct grub_pe_image_header *pe;
++  const struct grub_pe32_section_table *section;
++  grub_efi_loaded_image_t *self;
++  grub_efi_char16_t *options;
++  grub_efi_status_t status;
++  grub_uint64_t first, total, headers;
++  grub_size_t args_len, len;
++  unsigned i, n;
++  char *base;
++
++  if (size < sizeof (*lh) + sizeof (*pe) || lh->hdr_offset > size - sizeof (*pe))
++    goto bad;
++  pe = (const void *) (image + lh->hdr_offset);
++  first = (grub_uint64_t) lh->hdr_offset + GRUB_PE32_SIGNATURE_SIZE + sizeof (pe->coff_header)
++	  + pe->coff_header.optional_header_size;
++  n = pe->coff_header.num_sections;
++  total = pe->optional_header.image_size;
++  headers = pe->optional_header.header_size;
++  if (pe->coff_header.machine != GRUB_PE32_MACHINE_X86_64
++      || pe->optional_header.magic != GRUB_PE32_NATIVE_MAGIC
++      || pe->optional_header.section_alignment < GRUB_EFI_PAGE_SIZE
++      || pe->optional_header.entry_addr >= total
++      || headers > size || headers > total || first + n * sizeof (*section) > size)
++    goto bad;
++  section = (const void *) (image + first);
++  for (i = 0; i < n; i++)
++    if ((section[i].virtual_address & (GRUB_EFI_PAGE_SIZE - 1))
++	|| (grub_uint64_t) section[i].virtual_address + section[i].virtual_size > total
++	|| (grub_uint64_t) section[i].raw_data_offset + section[i].raw_data_size > size)
++      goto bad;
++
++  self = grub_efi_get_loaded_image (grub_efi_image_handle);
++  if (self == NULL)
++    return grub_error (GRUB_ERR_BAD_FIRMWARE, "missing loaded_image proto");
++
++  base = grub_efi_allocate_pages_real (GRUB_EFI_MAX_USABLE_ADDRESS, GRUB_EFI_BYTES_TO_PAGES (total),
++				       GRUB_EFI_ALLOCATE_MAX_ADDRESS, GRUB_EFI_LOADER_CODE);
++  if (base == NULL)
++    return grub_error (GRUB_ERR_OUT_OF_MEMORY, N_("out of memory"));
++  grub_memset (base, 0, total);
++  grub_memcpy (base, image, headers);
++
++  for (i = 0; i < n; i++)
++    {
++      char *at = base + section[i].virtual_address;
++      grub_mem_attr_t yes = GRUB_MEM_ATTR_R, no = 0;
++
++      if (section[i].virtual_size == 0)
++	continue;
++      grub_memcpy (at, image + section[i].raw_data_offset, grub_min (section[i].raw_data_size, section[i].virtual_size));
++
++      /* Newer firmware runs nothing in memory that can be written.  */
++      *(section[i].characteristics & GRUB_PE32_SCN_MEM_WRITE ? &yes : &no) |= GRUB_MEM_ATTR_W;
++      *(section[i].characteristics & GRUB_PE32_SCN_MEM_EXECUTE ? &yes : &no) |= GRUB_MEM_ATTR_X;
++      if (grub_update_mem_attrs ((grub_addr_t) at, ALIGN_UP ((grub_size_t) section[i].virtual_size, GRUB_EFI_PAGE_SIZE), yes, no))
++	return grub_errno;
++    }
++
++  args_len = grub_strlen (args);
++  options = grub_efi_allocate_any_pages (GRUB_EFI_BYTES_TO_PAGES ((args_len + 1) * sizeof (*options)));
++  if (options == NULL)
++    return grub_error (GRUB_ERR_OUT_OF_MEMORY, N_("out of memory"));
++  len = grub_utf8_to_utf16 (options, args_len, (grub_uint8_t *) args, args_len, NULL);
++  options[len++] = 0;
++
++  self->image_base = base;
++  self->image_size = total;
++  self->load_options = options;
++  self->load_options_size = len * sizeof (*options);
++
++  grub_dprintf ("linux", "starting the checked kernel at %p\n", base);
++  status = ((kernel_entry_t) (grub_addr_t) (base + pe->optional_header.entry_addr)) (grub_efi_image_handle, grub_efi_system_table);
++
++  /* When successful, not reached */
++  return grub_error (GRUB_ERR_BAD_OS, "the kernel has returned 0x%" PRIxGRUB_EFI_UINTN_T, status);
++
++ bad:
++  return grub_error (GRUB_ERR_BAD_OS, "this is no Linux kernel for 64-bit UEFI");
++}
++#endif
++
+ grub_err_t
+ grub_arch_efi_linux_boot_image (grub_addr_t addr, grub_size_t size, char *args)
+ {
+@@ -200,6 +300,11 @@
+   grub_size_t len;
+   grub_size_t args_len;
+ 
++#ifdef __x86_64__
++  if (grub_is_lockdown () == GRUB_LOCKDOWN_ENABLED)
++    return start_checked_kernel ((const char *) addr, size, args);
++#endif
++
+   mempath = grub_malloc (2 * sizeof (grub_efi_memory_mapped_device_path_t));
+   if (!mempath)
+     return grub_errno;
+@@ -290,9 +395,11 @@
+ 			 GRUB_EFI_BYTES_TO_PAGES (initrd_end - initrd_start));
+   initrd_start = initrd_end = 0;
+   grub_free (linux_args);
++  linux_args = NULL;
+   if (kernel_addr)
+     grub_efi_free_pages ((grub_addr_t) kernel_addr,
+ 			 GRUB_EFI_BYTES_TO_PAGES (kernel_size));
++  kernel_addr = NULL;
+ #if !defined(__i386__) && !defined(__x86_64__)
+   grub_fdt_unload ();
+ #endif
+@@ -470,6 +577,10 @@
+  fail:
+   grub_initrd_close (&initrd_ctx);
+ 
++  /* PrivOS: a kernel does not start without the initramfs that belongs to it.  */
++  if (grub_errno != GRUB_ERR_NONE)
++    grub_loader_unset ();
++
+   return grub_errno;
+ }
+ 
+@@ -586,11 +697,17 @@
+     }
+ 
+   if (linux_args && !loaded)
+-    grub_free (linux_args);
++    {
++      grub_free (linux_args);
++      linux_args = NULL;
++    }
+ 
+   if (kernel_addr && !loaded)
+-    grub_efi_free_pages ((grub_addr_t) kernel_addr,
+-			 GRUB_EFI_BYTES_TO_PAGES (kernel_size));
++    {
++      grub_efi_free_pages ((grub_addr_t) kernel_addr,
++			   GRUB_EFI_BYTES_TO_PAGES (kernel_size));
++      kernel_addr = NULL;
++    }
+ 
+   return grub_errno;
+ }
+--- a/grub-core/loader/i386/linux.c
++++ b/grub-core/loader/i386/linux.c
+@@ -1162,6 +1162,10 @@
+  fail:
+   grub_initrd_close (&initrd_ctx);
+ 
++  /* PrivOS: a kernel does not start without the initramfs that belongs to it.  */
++  if (grub_errno != GRUB_ERR_NONE)
++    grub_loader_unset ();
++
+   return grub_errno;
+ }
+ 
+--- a/grub-core/normal/menu.c
++++ b/grub-core/normal/menu.c
+@@ -298,7 +298,12 @@
+   grub_script_execute_new_scope (entry->sourcecode, entry->argc, entry->args);
+ 
+   if (errs_before != grub_err_printed_errors)
+-    grub_wait_after_message ();
++    {
++      /* PrivOS: the messages above are for people who know GRUB.  */
++      if (grub_is_cli_disabled () && !grub_loader_is_loaded ())
++	grub_printf ("\n%s\n", "This does not start: a file for it is damaged or gone, somebody has changed it, or nobody has signed it.");
++      grub_wait_after_message ();
++    }
+ 
+   errs_before = grub_err_printed_errors;
+ 

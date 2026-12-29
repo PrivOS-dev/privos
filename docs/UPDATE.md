@@ -74,6 +74,9 @@ Restart and log in, and the old version is back. It has the settings (and the pa
 
 *Delete it* in Settings, or `privos-update clean` as root, deletes the other version and frees its space; after that there is no way back.
 
+**With Secure Boot** an update signs what it brings, so nothing changes for you. **With the chip of the computer** as a key: a version from before 29 December 2026 does not
+know it. If you go back to one, it asks for the emergency code at the start.
+
 ## What is checked, and what is not
 
 - Every release has a small description (`UPDATE`): number, date, size and checksum of the file. It is **signed**. The public half of the key is in your PrivOS (`/usr/share/privos/release.pem`), so a new version has to come from whoever made the one you have. A file that does not fit is not even opened.

@@ -1,0 +1,158 @@
+The small pictures of screens and windows (the question of an app that wants to see the screen) only in shared memory: the shell is drawn by the processor.
+For Quickshell at the commit 9b0f339; made for PrivOS, under the licence of Quickshell (LGPL-3.0-only). (C-100-quickshell.sh)
+
+diff --git a/src/wayland/buffer/CMakeLists.txt b/src/wayland/buffer/CMakeLists.txt
+--- a/src/wayland/buffer/CMakeLists.txt
++++ b/src/wayland/buffer/CMakeLists.txt
+@@ -1,21 +1,16 @@
++# PrivOS: only pictures in shared memory. The shell is drawn by the processor, so memory of the
++# graphics card would be of no use, and the code for it needs the headers of Vulkan.
+ find_package(PkgConfig REQUIRED)
+-pkg_check_modules(dmabuf-deps REQUIRED IMPORTED_TARGET libdrm gbm egl)
+-
+-find_package(VulkanHeaders REQUIRED)
++pkg_check_modules(buffer-deps REQUIRED IMPORTED_TARGET libdrm)
+ 
+ qt_add_library(quickshell-wayland-buffer STATIC
+ 	manager.cpp
+-	dmabuf.cpp
+ 	shm.cpp
+ )
+ 
+-wl_proto(wlp-linux-dmabuf linux-dmabuf-v1 "${WAYLAND_PROTOCOLS}/stable/linux-dmabuf")
+-
+ target_link_libraries(quickshell-wayland-buffer PRIVATE
+ 	Qt::Quick Qt::QuickPrivate Qt::GuiPrivate Qt::WaylandClient Qt::WaylandClientPrivate wayland-client
+-	PkgConfig::dmabuf-deps
+-	wlp-linux-dmabuf
+-	Vulkan::Headers
++	PkgConfig::buffer-deps
+ )
+ 
+ qs_pch(quickshell-wayland-buffer SET large)
+diff --git a/src/wayland/buffer/manager.cpp b/src/wayland/buffer/manager.cpp
+--- a/src/wayland/buffer/manager.cpp
++++ b/src/wayland/buffer/manager.cpp
+@@ -14,8 +14,6 @@
+ #include <qvectornd.h>
+ 
+ #include "../../core/logcat.hpp"
+-#include "../../window/proxywindow.hpp"
+-#include "dmabuf.hpp"
+ #include "manager_p.hpp"
+ #include "qsg.hpp"
+ #include "shm.hpp"
+@@ -61,59 +59,14 @@
+ 	return instance;
+ }
+ 
+-void WlBufferManager::initWindow(QQuickWindow* window) {
+-	if (this->p->mRenderFormatsReady) return;
+-	qCDebug(logBuffer) << "Initializing buffer manager";
+-
+-	static bool initWaiting = false;
+-	if (!window || !window->isSceneGraphInitialized()) {
+-		if (initWaiting) return;
+-		initWaiting = true;
+-		qCDebug(logBuffer) << "Waiting for scene graph to come online";
+-		ProxiedWindow::callOnScenegraphInit([this](QQuickWindow* w) { this->initWindow(w); });
+-		return;
+-	}
+-
+-	qCDebug(logBuffer) << "Initializing render formats";
+-	auto success = this->p->dmabuf.initRenderFormats(window);
+-
+-	if (!success) {
+-		qCWarning(
+-		    logBuffer
+-		) << "Render format initialization failed. All buffers will fall back to SHM.";
+-		this->p->mRenderFormatsFailed = true;
+-	}
++// (shared memory needs nothing of the window)
++void WlBufferManager::initWindow(QQuickWindow* /*window*/) {}
+ 
+-	this->p->mRenderFormatsReady = true;
+-	if (this->p->mDmabufFormatsReady) emit this->ready();
+-}
+-
+-bool WlBufferManager::isReady() const {
+-	return this->p->mDmabufFormatsReady && this->p->mRenderFormatsReady;
+-}
++bool WlBufferManager::isReady() const { return true; }
+ 
+ [[nodiscard]] WlBuffer* WlBufferManager::createBuffer(const WlBufferRequest& request) {
+-	static const bool dmabufDisabled = qEnvironmentVariableIsSet("QS_DISABLE_DMABUF");
+-
+ 	qCDebug(logBuffer).nospace() << "Creating buffer from request at " << request.width << 'x'
+ 	                             << request.height;
+-	qCDebug(logBuffer).nospace() << "  Dmabuf requests on device " << request.dmabuf.device
+-	                             << " (disabled: " << dmabufDisabled << ')';
+-
+-	for (const auto& format: request.dmabuf.formats) {
+-		qCDebug(logBuffer).nospace() << "    Format " << dmabuf::FourCCStr(format.format)
+-		                             << (format.modifiers.length() == 0 ? " (No modifiers specified)"
+-		                                                                : "");
+-
+-		if (format.implicit) {
+-			qCDebug(logBuffer) << "      Implicit Modifier";
+-		}
+-
+-		for (const auto& modifier: format.modifiers) {
+-			qCDebug(logBuffer) << "      Explicit Modifier" << dmabuf::FourCCModStr(modifier);
+-		}
+-	}
+-
+ 	qCDebug(logBuffer).nospace() << "  Shm requests";
+ 
+ 	for (const auto& format: request.shm.formats) {
+@@ -125,23 +78,9 @@
+ 		return nullptr;
+ 	}
+ 
+-	if (!dmabufDisabled && !this->p->mRenderFormatsFailed) {
+-		if (auto* buf = this->p->dmabuf.createDmabuf(request)) return buf;
+-		qCWarning(logBuffer) << "DMA buffer creation failed, falling back to SHM.";
+-	}
+-
+ 	return shm::ShmbufManager::createShmbuf(request);
+ }
+ 
+-WlBufferManagerPrivate::WlBufferManagerPrivate(WlBufferManager* manager)
+-    : manager(manager)
+-    , dmabuf(this) {}
+-
+-void WlBufferManagerPrivate::dmabufReady() {
+-	this->mDmabufFormatsReady = true;
+-	if (this->mRenderFormatsReady) emit this->manager->ready();
+-}
+-
+ WlBufferQSGDisplayNode::WlBufferQSGDisplayNode(QQuickWindow* window)
+     : window(window)
+     , imageNode(window->createImageNode()) {
+diff --git a/src/wayland/buffer/manager_p.hpp b/src/wayland/buffer/manager_p.hpp
+--- a/src/wayland/buffer/manager_p.hpp
++++ b/src/wayland/buffer/manager_p.hpp
+@@ -1,22 +1,14 @@
+ #pragma once
+ 
+-#include "dmabuf.hpp"
+ #include "manager.hpp"
+ 
+ namespace qs::wayland::buffer {
+ 
+ class WlBufferManagerPrivate {
+ public:
+-	explicit WlBufferManagerPrivate(WlBufferManager* manager);
+-
+-	void dmabufReady();
++	explicit WlBufferManagerPrivate(WlBufferManager* manager): manager(manager) {}
+ 
+ 	WlBufferManager* manager;
+-	dmabuf::LinuxDmabufManager dmabuf;
+-
+-	bool mDmabufFormatsReady = false;
+-	bool mRenderFormatsReady = false;
+-	bool mRenderFormatsFailed = false;
+ };
+ 
+ } // namespace qs::wayland::buffer

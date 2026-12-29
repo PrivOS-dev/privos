@@ -3,7 +3,8 @@ in the VM have to speak it: as an app that asks for a file, as a program that pl
 
     bus = Bus()                                                     # the session bus ($DBUS_SESSION_BUS_ADDRESS), or Bus('unix:path=...')
     bus.call('org.x', '/org/x', 'org.x.Iface', 'Method', 's', ('text',))    -> [what comes back]
-    V('u', 1) is a variant; a dictionary a{sv} is {'key': V('s', 'text')}; an answer has the plain values of its variants (bus.typed = True: V objects)."""
+    V('u', 1) is a variant; a dictionary a{sv} is {'key': V('s', 'text')}; an answer has the plain values of its variants (bus.typed = True: V objects).
+    Bus(files=True): open files can come along; they wait in bus.files, and an 'h' of an answer is the place in the ones that came with it."""
 import os
 import re
 import socket
@@ -147,7 +148,7 @@ class Message:
 
 
 class Bus:
-    def __init__(self, address=None):
+    def __init__(self, address=None, files=False):
         address = address or os.environ['DBUS_SESSION_BUS_ADDRESS']
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         m = re.search(r'unix:(?:.*,)?(path|abstract)=([^,;]+)', address)
@@ -155,6 +156,11 @@ class Bus:
         self.s.sendall(b'\0AUTH EXTERNAL ' + str(os.getuid()).encode().hex().encode() + b'\r\n')
         if not self.s.recv(512).startswith(b'OK'):
             raise DBusError('auth')
+        self.files = [] if files else None
+        if files:
+            self.s.sendall(b'NEGOTIATE_UNIX_FD\r\n')
+            if not self.s.recv(512).startswith(b'AGREE_UNIX_FD'):
+                raise DBusError('files')
         self.s.sendall(b'BEGIN\r\n')
         self.data, self.serial, self.waiting, self.typed = b'', 0, [], False
         self.name = self.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'Hello')[0]
@@ -192,7 +198,11 @@ class Bus:
                     return Message(kind, serial, head, args)
             self.s.settimeout(None if end is None else max(0.001, end - time.monotonic()))
             try:
-                more = self.s.recv(65536)
+                if self.files is None:
+                    more = self.s.recv(65536)
+                else:
+                    more, fds, _, _ = socket.recv_fds(self.s, 65536, 16)
+                    self.files += fds
             except (TimeoutError, socket.timeout):
                 return None
             if not more:

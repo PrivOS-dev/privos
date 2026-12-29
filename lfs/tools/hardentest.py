@@ -3,9 +3,11 @@
 
   modules   the kernel takes no module without a signature, none with a changed byte, and none at all from a normal user; the drivers that are switched off stay off
   user      what a normal user may write outside of the home folder, which files give more rights when they are started, and that none of the usual ways leads to root
+  keys      no program of the desktop can listen to what is typed elsewhere: not at the device files of the keyboard and the mouse (an app with "all devices" would find them),
+            and not at the text console that the desktop was started from (its keyboard could be switched on again; /dev/tty is in every sandbox). A game controller works
   helpers   every service that runs is killed, one after the other: it comes back by itself, and the desktop does not notice
 
-    python3 -u -I tools/hardentest.py IMAGE OUTDIR [--steps modules,user,helpers]
+    python3 -u -I tools/hardentest.py IMAGE OUTDIR [--steps modules,user,keys,helpers]
 
 Prints one line per check; the exit code is 1 when one failed."""
 import os, re, sys, time
@@ -14,7 +16,7 @@ from vmdesk import Desk, PW
 
 args = sys.argv[1:]
 IMG, OUT = args[0], args[1]
-steps = (args[args.index('--steps') + 1] if '--steps' in args else 'modules,user,helpers').split(',')
+steps = (args[args.index('--steps') + 1] if '--steps' in args else 'modules,user,keys,helpers').split(',')
 os.makedirs(OUT, exist_ok=True)
 d = Desk(IMG, OUT, mem='2560M')
 bad, n = [], 0
@@ -88,6 +90,93 @@ way('the clock', lambda: call(227, 0, ctypes.create_string_buffer(16)))
 way('restart by the kernel', lambda: call(169, 0xfee1dead, 672274793, 0x89abcdef, 0))
 way('tty injection', lambda: 'YES' if __import__('fcntl').ioctl(0, 0x5412, b'x') == 0 else 'no')
 '''
+# A program that belongs to the session of a text console may switch the keyboard of this console on again, and then it reads there what is typed anywhere
+TTY = r'''
+import fcntl, glob, os, select, signal, sys, time, tty
+out = open(sys.argv[1], 'w')
+def say(*a): print(*a, file=out, flush=True)
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+got, why = [], []
+def attempt(p):
+    try: fd = os.open(p, os.O_RDWR | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno != 13: why.append('%s: %s' % (p, e.strerror))
+        return
+    try: os.tcsetpgrp(fd, os.getpgrp())
+    except OSError: pass
+    try:
+        fcntl.ioctl(fd, 0x4B45, 3); tty.setraw(fd)
+        got.append((p, fd))
+    except OSError as e: why.append('%s: opened, but the keyboard: %s' % (p, e.strerror))
+try: os.setpgid(0, 0)
+except OSError: pass
+attempt('/dev/tty')
+if not got:                                                              # the consoles by name, as somebody who has none yet and would like to have one
+    if os.fork(): os._exit(0)
+    os.setsid()
+    for p in sorted(glob.glob('/dev/tty[0-9]*') + ['/dev/console']): attempt(p)
+say('READY', 'no console;' if not got else [p for p, _ in got], ', '.join(why))
+end, heard = time.time() + 8, b''
+while got and time.time() < end:
+    for fd in select.select([fd for _, fd in got], [], [], .5)[0]: heard += os.read(fd, 100)
+if got: say('HEARD', heard)
+for _, fd in got: fcntl.ioctl(fd, 0x4B45, 4)
+'''
+# seatd hands out the devices to one program at a time: this one asks for a seat and then for the first keyboard (protocol of libseat: opcode, size, data)
+SEAT = r'''python3 -I -c "
+import socket, struct
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(3)
+try:
+    s.connect('/run/seatd.sock'); s.send(struct.pack('<HH', 1, 0)); a = s.recv(4096)
+    p = b'/dev/input/event0' + bytes(1); s.send(struct.pack('<HHH', 3, 2 + len(p), len(p)) + p)
+    b, fds, *_ = socket.recv_fds(s, 4096, 4)
+    print('YES' if fds else 'no')
+except OSError as e: print('no')
+"'''
+# two devices that are made up: a game controller, and a keyboard that says it is a controller as well (a real one may do so). Both press a button of theirs twice a second.
+MAKE = r'''
+import fcntl, os, struct, time
+def device(name, keys, axes):
+    fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
+    fcntl.ioctl(fd, 0x40045564, 1)
+    for k in keys: fcntl.ioctl(fd, 0x40045565, k)
+    fcntl.ioctl(fd, 0x40045564, 3)
+    for a in axes:
+        fcntl.ioctl(fd, 0x40045567, a)
+        fcntl.ioctl(fd, 0x401c5504, struct.pack('<HHiiiiii', a, 0, 0, -32768, 32767, 16, 128, 0))
+    fcntl.ioctl(fd, 0x405c5503, struct.pack('<HHHH80sI', 3, 0x1234, 0x5678, 1, name, 0))
+    fcntl.ioctl(fd, 0x5501)
+    return fd
+BUTTONS = list(range(0x130, 0x13f))
+made = [(device(b'Test Controller', BUTTONS, range(6)), 0x130), (device(b'Test Keyboard with a stick', BUTTONS + list(range(1, 84)), range(6)), 0x131)]
+for i in range(240):
+    for fd, k in made:
+        os.write(fd, struct.pack('<qqHHi', 0, 0, 1, k, 1 - i % 2) + struct.pack('<qqHHi', 0, 0, 0, 0, 0))
+    time.sleep(.25)
+'''
+LISTEN = r'''
+import glob, os, select, struct, sys, time
+opened, no = {}, 0
+for p in sorted(glob.glob('/dev/input/*')):
+    if os.path.isdir(p): continue
+    n = os.path.basename(p)
+    try: name = open('/sys/class/input/%s/device/name' % n).read().strip()
+    except OSError: name = n
+    try: opened[os.open(p, os.O_RDONLY | os.O_NONBLOCK)] = (n, name)
+    except OSError: no += 1
+print('CLOSED', no)
+for n, name in opened.values(): print('OPEN %s %s' % (n, name))
+print('READY', flush=True)
+heard, end = set(), time.time() + 8
+while time.time() < end and opened:
+    for fd in select.select(list(opened), [], [], .5)[0]:
+        data = os.read(fd, 24 * 64)
+        if opened[fd][0].startswith('event'):
+            for i in range(0, len(data) - 23, 24):
+                t, code, value = struct.unpack('<HHi', data[i + 16:i + 24])
+                if t == 1 and value == 1: heard.add((opened[fd][1], code))
+for name, code in sorted(heard): print('KEY %d %s' % (code, name))
+'''
 
 try:
     check('the computer starts', d.boot())
@@ -112,8 +201,40 @@ try:
         ways = re.findall(r'^([^:\n]+): (.*)$', out, re.M)
         print('\n'.join('      %s: %s' % w for w in ways), flush=True)
         check('the usual ways to more rights: %d tried, none works' % len(ways), len(ways) == 18 and not [w for w in ways if w[1].startswith('YES')] and out.split()[-1] == '1000', out)
+    if 'keys' in steps or 'helpers' in steps:
+        d.start_desktop(login=True)
+    if 'keys' in steps:
+        d.put('/tmp/make.py', MAKE, '755')
+        d.put('/tmp/listen.py', LISTEN, '755')
+        root('modprobe uinput; modprobe joydev; (setsid python3 -I /tmp/make.py > /tmp/make.log 2>&1 < /dev/null &); sleep 2; udevadm settle')
+        root('rm -f /tmp/heard; (setsid su - user -c "python3 -I /tmp/listen.py" > /tmp/heard 2>&1 < /dev/null &); for i in $(seq 20); do grep -q READY /tmp/heard && break; sleep .3; done')
+        for k in 'q w e r'.split():
+            d.vm.key(k)
+            time.sleep(.3)
+        out = root('sleep 9; cat /tmp/heard /tmp/make.log; ls -l /dev/input')
+        said = lambda w: re.findall(r'^%s (.*?)\s*$' % w, out, re.M)
+        print('      ' + out.replace('\n', '\n      '), flush=True)
+        check('a program of the desktop cannot open the keyboard or the mouse, and hears none of the keys that are pressed', 'READY' in out and int(''.join(said('CLOSED')) or 0) >= 4
+              and [x for x in said('OPEN') if not x.endswith(' Test Controller')] == [] and [x for x in said('KEY') if not x.endswith(' Test Controller')] == [], out)
+        check('... a game controller works', '304 Test Controller' in said('KEY') and [x for x in said('OPEN') if x.startswith('js') and x.endswith(' Test Controller')], out)
+        # the console: a program that Hyprland starts (a key binding), and one that the session bus starts (as it starts the portal, which starts parts of an app)
+        d.put('/tmp/tty.py', TTY, '755')
+        d.user('mkdir -p ~/.local/share/dbus-1/services; printf "[D-BUS Service]\\nName=org.privos.Listen\\nExec=/usr/bin/python3 -I /tmp/tty.py /tmp/by-bus\\n" > ~/.local/share/dbus-1/services/org.privos.Listen.service; '
+               'busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig', show=False)
+        for who, how in (('hyprland', "hyprctl dispatch 'hl.dsp.exec_cmd(\"python3 -I /tmp/tty.py /tmp/by-hyprland\")'"),
+                         ('bus', '(setsid timeout 12 busctl --user call org.privos.Listen / org.freedesktop.DBus.Peer Ping > /dev/null 2>&1 < /dev/null &)')):
+            d.user(how, show=False)
+            root('for i in $(seq 20); do grep -q READY /tmp/by-%s && break; sleep .3; done' % who)
+            for k in 'q w e r'.split():
+                d.vm.key(k)
+                time.sleep(.3)
+            out = root('grep -q "no console" /tmp/by-%s || sleep 8; cat /tmp/by-%s' % (who, who))
+            check('a program that %s starts has no text console, where it could read everything that is typed' % {'hyprland': 'Hyprland', 'bus': 'the session bus'}[who], 'READY no console' in out, out)
+        out = root("ps -u user -o tty=,pid=,args= | grep '^tty'")
+        check('... no program of the desktop has one', not [l for l in out.splitlines() if l.strip() and not re.search(r' (-bash|sh -c|.*--apart )', l)], out)
+        out = user(SEAT)
+        check('... seatd gives nobody else a device while the desktop runs', out.split()[-1:] == ['no'], out)
     if 'helpers' in steps:
-        d.start_desktop()
         root("systemctl list-units --type=service --state=running --no-legend --plain | awk '{print $1}' > /tmp/units")
         units = [u for u in root('cat /tmp/units').split() if u.endswith('.service') and not u.startswith(('getty@', 'serial-getty'))]
         before = root('pgrep -x Hyprland; pgrep -x quickshell').split()

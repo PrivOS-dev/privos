@@ -10,7 +10,8 @@
 | | |
 |---|---|
 | Processor | 64-bit Intel and AMD (x86-64). No ARM, no 32-bit processors. CPU microcode is loaded at the very start (Intel release 20261110, AMD from linux-firmware). The browser (Zen) started and ran its tests on an emulated Nehalem processor (2008: SSE4.2, no AVX); older processors were not tried. |
-| Firmware | UEFI (64-bit; 32-bit UEFI on a few old tablets is untested) and legacy BIOS. **Secure Boot: off** (the boot loader is not signed yet). |
+| Firmware | UEFI (64-bit; 32-bit UEFI on a few old tablets is untested) and legacy BIOS. **Secure Boot:** off for the stick and the installation; afterwards PrivOS can use it with keys of its own (64-bit UEFI), see [INSTALL.md](INSTALL.md). |
+| TPM 2.0 | Not needed. If there is one, it can hold a part of the key of the disk ([INSTALL.md](INSTALL.md), "The chip of the computer"). TPM 1.2 is not used. Tested with a chip made of software only. |
 | Memory | 2 GB is enough: the desktop with the shell and Tor uses about 440 MB. 4 GB or more is comfortable. |
 | Disks | NVMe, SATA/AHCI, USB mass storage, virtio and SCSI disks: the usual storage drivers are built into the kernel or the initramfs. |
 | Screens | One or more, any mix of resolutions and scales, plugged in and pulled out while PrivOS runs, also at a second graphics card. Tested with four virtual monitors, not with real ones. Wayland only (no X11 programs). |

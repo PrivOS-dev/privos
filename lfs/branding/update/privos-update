@@ -375,11 +375,34 @@ class System:
         return number(os.path.join(self.other, 'usr', EPOCH))
 
     def builds(self):
-        got = dict(re.findall(r'^set privos_(\w+)="?([^"\n]*)"?$', read(self.cfg), re.M))
+        got = dict(re.findall(r'^set privos_(\w+)="?([^"\n]*)"?$', self.menu(self.cfg), re.M))
         return {k: got.get(k, '') for k in ('build', 'files', 'other', 'other_files', 'other_name', 'other_args')} | ({} if got.get('build') else {'build': self.running()})
 
+    def signer(self):
+        """with Secure Boot the boot loader reads only what this computer has signed (branding/secureboot) -> what signs it, or None"""
+        if self.root or not os.path.exists('/var/lib/privos/secureboot/files.key'):
+            return None
+        sys.path.insert(0, '/usr/lib/privos/secureboot')
+        import secureboot
+        return secureboot
+
+    def menu(self, path):
+        """a menu that this program goes on writing at. With Secure Boot only what the boot loader has read, too: this program would sign the rest"""
+        sb = self.signer()
+        return sb.trusted(os.path.relpath(path, self.boot)) if sb else read(path)
+
+    def boot_file(self, path, data=None):
+        """a file that the boot loader reads: this text, or what path.tmp has"""
+        sb = self.signer()
+        if not sb:
+            return os.replace(path + '.tmp', path) if data is None else write(path, data)
+        try:
+            sb.replace(path + '.tmp', path) if data is None else sb.place(path, data)
+        except sb.Trouble as e:
+            raise Stop('the files of the start could not be signed: %s' % e)
+
     def set_builds(self, b):
-        write(self.cfg, '# written by privos-update: the two versions that the boot menu can start (see DESIGN.md)\n' + ''.join('set privos_%s="%s"\n' % kv for kv in b.items()))
+        self.boot_file(self.cfg, '# written by privos-update: the two versions that the boot menu can start (see DESIGN.md)\n' + ''.join('set privos_%s="%s"\n' % kv for kv in b.items()))
 
     def forget_other(self):
         """the menu first, then the files: it never offers what is half gone"""
@@ -399,7 +422,7 @@ class System:
     def boot_files_of_others(self):
         mine, out = self.builds()['files'], []
         for name in os.listdir(self.boot):
-            m = re.fullmatch(r'(?:vmlinuz-privos|initramfs-privos)(-[0-9]+)?(?:\.img)?(\.tmp)?', name)
+            m = re.fullmatch(r'(?:vmlinuz-privos|initramfs-privos)(-[0-9]+)?(?:\.img)?(\.tmp(?:\.sig)?)?(?:\.sig)?', name)
             if m and (m.group(2) or (m.group(1) or '') != mine):
                 out.append(name)
         return out
@@ -417,9 +440,12 @@ class System:
     def install(self, image, name, tick=lambda n: None):
         """image: the mounted root of a new PrivOS -> remarks"""
         new, now = number(os.path.join(image, 'usr', EPOCH)), self.running()
-        old_menu, template = read(self.boot + '/grub/grub.cfg'), read(os.path.join(image, TEMPLATE))
+        cfg, sb = self.boot + '/grub/grub.cfg', self.signer()
+        old_menu, template = self.menu(cfg), read(os.path.join(image, TEMPLATE))
         if 'builds.cfg' not in template:
             raise Stop('this image cannot be started next to another version (it is older than privos-update)')
+        if sb and not old_menu:
+            raise Stop('the boot menu (/boot/grub/grub.cfg) has no valid signature, somebody may have changed it. Look at it first, then: privos-secureboot sign')
         menu = render_menu(old_menu, template, read(self.root + '/' + TEMPLATE))
         was = next(filter(None, (read(p) for p in (os.path.join(self.usr, ETC_LIST), os.path.join(image, 'usr/share/privos/etc-lists', now)))), '')
         if not was:
@@ -455,15 +481,15 @@ class System:
             if os.path.exists(src):
                 shutil.copyfile(src, dst + '.tmp')
                 os.chmod(dst + '.tmp', 0o644)
-                os.replace(dst + '.tmp', dst)
+                self.boot_file(dst)
         write(self.fresh + '/trial', 'new\n')
         os.sync()
         os.rename(self.fresh, self.other)
         b = self.builds() | {'other': new, 'other_files': '-' + new, 'other_name': re.sub(r'[^A-Za-z0-9 ._:-]', '', name), 'other_args': self.safe_graphics()}
         self.set_builds(b)
-        if menu != old_menu:
+        if menu != old_menu or sb and not sb.is_signed(cfg):
             write(self.boot + '/grub/grub.cfg.before', old_menu)
-            write(self.boot + '/grub/grub.cfg', menu)
+            self.boot_file(cfg, menu)
         self.next_entry('privos-other')
         os.sync()
         return remarks

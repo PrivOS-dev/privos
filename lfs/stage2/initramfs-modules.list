@@ -20,4 +20,6 @@
 ^kernel/drivers/hid/
 ^kernel/drivers/platform/surface/
 ^kernel/drivers/tty/serial/8250/8250_dw
+# the chip that has a part of the key of the disk (privos-tpm)
+^kernel/drivers/char/tpm/(tpm|tpm_crb|tpm_tis|tpm_tis_core)\.
 ^kernel/crypto/(xts|cbc|ecb|essiv|sha256|sha512|aes|serpent|twofish|wp512|lrw|adiantum|chacha20|xchacha|poly1305|blake2b|algif_|af_alg)

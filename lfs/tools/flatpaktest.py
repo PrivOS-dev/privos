@@ -59,6 +59,7 @@ FTEST_C = r'''
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #ifndef VERSION
 #define VERSION "1"
@@ -129,12 +130,76 @@ static void udp_test(const char *label, const char *ip, int port) {
 static void sockprobe(const char *label, int dom, int type, int proto) {
   int s = socket(dom, type, proto); printf("%s=%s\n", label, s < 0 ? en(errno) : "ALLOWED");
 }
+/* ---- a part of the app that the app starts through Flatpak's portal (org.freedesktop.portal.Flatpak.Spawn, as browsers and Steam do): a small D-Bus client */
+static unsigned char bm[4096], in[65536]; static unsigned bl;
+static void b_pad(unsigned n) { while (bl % n) bm[bl++] = 0; }
+static void b_u32(unsigned v) { b_pad(4); memcpy(bm + bl, &v, 4); bl += 4; }
+static void b_text(const char *s) { strcpy((char *)bm + bl, s); bl += strlen(s) + 1; }
+static void b_field(int code, char type, const char *s, unsigned v) {
+  b_pad(8); bm[bl++] = code; bm[bl++] = 1; bm[bl++] = type; bm[bl++] = 0;
+  if (type == 'u') b_u32(v); else { if (type == 'g') bm[bl++] = strlen(s); else b_u32(strlen(s)); b_text(s); }
+}
+static unsigned b_open(int pad) { unsigned at; b_pad(4); at = bl; bl += 4; b_pad(pad); return at; }
+static void b_close(unsigned at, int pad) { unsigned n = bl - (at + 4 + (pad == 8 ? (8 - (at + 4) % 8) % 8 : 0)); memcpy(bm + at, &n, 4); }
+static void b_bytes(const char *s) { b_u32(strlen(s) + 1); b_text(s); }
+static void b_call(unsigned serial, const char *dest, const char *path, const char *member, const char *sig) {
+  unsigned at; memset(bm, 0, sizeof bm); bl = 0; bm[bl++] = 'l'; bm[bl++] = 1; bm[bl++] = 0; bm[bl++] = 1; b_u32(0); b_u32(serial); at = b_open(8);
+  b_field(1, 'o', path, 0); b_field(2, 's', dest, 0); b_field(3, 's', member, 0); b_field(6, 's', dest, 0);
+  if (*sig) { b_field(8, 'g', sig, 0); b_field(9, 'u', "", 1); }
+  b_close(at, 8); b_pad(8);
+}
+static const char *b_send(int s, int fd, unsigned head, unsigned serial) {       /* sends it and waits for the answer -> "ok" or the name of the error */
+  union { char c[CMSG_SPACE(sizeof(int))]; struct cmsghdr h; } u; unsigned n = bl - head; struct iovec io = {bm, bl}; struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1};
+  memcpy(bm + 4, &n, 4);
+  if (fd >= 0) { memset(&u, 0, sizeof u); m.msg_control = &u; m.msg_controllen = sizeof u; u.h.cmsg_level = SOL_SOCKET; u.h.cmsg_type = SCM_RIGHTS; u.h.cmsg_len = CMSG_LEN(sizeof fd); memcpy(CMSG_DATA(&u.h), &fd, sizeof fd); }
+  if (sendmsg(s, &m, MSG_NOSIGNAL) != (ssize_t)bl) return "not-sent";
+  for (;;) {
+    unsigned got = 0, want = 16, body = 0, fields = 0, p = 16, reply = 0; const char *error = "";
+    while (got < want) {
+      ssize_t r = read(s, in + got, want - got); if (r <= 0) return "the-bus-hung-up"; got += r;
+      if (want == 16 && got == 16) { memcpy(&body, in + 4, 4); memcpy(&fields, in + 12, 4); want = ((16 + fields + 7) & ~7u) + body; if (want > sizeof in) return "too-long"; }
+    }
+    while ((p = (p + 7) & ~7u) < 16 + fields) {
+      int code = in[p], type = in[p + 2]; unsigned l; p += 4;
+      if (type == 'g') { p += in[p] + 2; continue; }
+      memcpy(&l, in + p, 4); p += 4;
+      if (type == 'u') { if (code == 5) reply = l; } else { if (code == 4) error = (char *)in + p; p += l + 1; }
+    }
+    if (reply == serial) return in[1] == 3 ? error : "ok";
+  }
+}
+static int spawn(int flags, int argc, char **argv) {       /* the arguments for the part; what it says is said here */
+  const char *adr = getenv("DBUS_SESSION_BUS_ADDRESS"), *r; struct sockaddr_un a = {.sun_family = AF_UNIX}; char b[512], uid[16]; int s, l, p[2]; unsigned at, head; ssize_t n;
+  if (!adr || strncmp(adr, "unix:path=", 10)) { puts("spawn=no-bus"); return 1; }
+  snprintf(a.sun_path, sizeof a.sun_path, "%s", adr + 10); a.sun_path[strcspn(a.sun_path, ",;")] = 0;
+  if ((s = socket(AF_UNIX, SOCK_STREAM, 0)) < 0 || connect(s, (void *)&a, sizeof a)) { printf("spawn=bus-%s\n", en(errno)); return 1; }
+  snprintf(uid, sizeof uid, "%d", getuid()); l = snprintf(b, sizeof b, "%cAUTH EXTERNAL ", 0);
+  for (char *c = uid; *c; c++) l += snprintf(b + l, sizeof b - l, "%02x", *c);
+  l += snprintf(b + l, sizeof b - l, "\r\n");
+  if (write(s, b, l) != l || read(s, b, sizeof b) <= 0 || write(s, "NEGOTIATE_UNIX_FD\r\n", 19) != 19 || read(s, b, sizeof b) <= 0 || write(s, "BEGIN\r\n", 7) != 7 || pipe(p)) { puts("spawn=no-login"); return 1; }
+  b_call(1, "org.freedesktop.DBus", "/org/freedesktop/DBus", "Hello", "");
+  if (strcmp(r = b_send(s, -1, bl, 1), "ok")) { printf("spawn=hello-%s\n", r); return 1; }
+  b_call(2, "org.freedesktop.portal.Flatpak", "/org/freedesktop/portal/Flatpak", "Spawn", "ayaaya{uh}a{ss}ua{sv}"); head = bl;
+  b_bytes("");
+  at = b_open(4); b_bytes(""); for (int i = 0; i < argc; i++) b_bytes(argv[i]);
+  b_close(at, 4);
+  at = b_open(8); b_u32(1); b_u32(0); b_close(at, 8);      /* its output (1) is the pipe (the first and only one that is sent along) */
+  at = b_open(8); b_close(at, 8);
+  b_u32(flags);
+  at = b_open(8); b_close(at, 8);
+  r = b_send(s, p[1], head, 2); printf("spawn=%s\n", r);
+  if (strcmp(r, "ok")) return 1;
+  close(p[1]);
+  while ((n = read(p[0], b, sizeof b)) > 0) fwrite(b, 1, n, stdout);
+  return 0;
+}
 static void fexists(const char *p) { struct stat st; printf("path:%s=%s\n", p, stat(p, &st) ? en(errno) : "exists"); }
 int main(int argc, char **argv) {
   const char *m = argc > 1 ? argv[1] : "hello";
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (!strcmp(m, "hello")) { puts("hello from the test app v" VERSION); return 0; }
   if (!strcmp(m, "sleep")) { sleep(argc > 2 ? atoi(argv[2]) : 60); return 0; }
+  if (!strcmp(m, "spawn")) return spawn(argc > 2 ? atoi(argv[2]) : 0, argc - 3, argv + 3);
   if (!strcmp(m, "probe")) {
     const char *peer = argc > 2 ? argv[2] : "203.0.113.7"; int r;
     printf("version=" VERSION "\n");
@@ -168,7 +233,7 @@ int main(int argc, char **argv) {
     for (n = 0, mi = fopen("/proc/self/mountinfo", "r"); mi && fgets(line, sizeof line, mi); ) if (strstr(line, p)) n++;
     fprintf(f, "own-mount=%s\n", n ? "yes" : "no"); fprintf(f, "where=%s\n", p); fclose(f); return 0;
   }
-  fprintf(stderr, "usage: ftest hello|sleep N|probe [PEER-IP]|data|show FILE\n"); return 2;
+  fprintf(stderr, "usage: ftest hello|sleep N|probe [PEER-IP]|spawn FLAGS ARGUMENT...|data|show FILE\n"); return 2;
 }
 '''
 
@@ -376,6 +441,7 @@ UB() { U "dbus-run-session -- $1"; }                                       # ...
 APP=org.privos.FlatpakTest
 pv() { grep -m1 "^$2=" /tmp/probe.$1 | cut -d= -f2-; }                    # value of a probe line
 probe() { l=$1; shift; UB "${FP:-flatpak} run $* $APP probe 203.0.113.7" > /tmp/probe.$l 2>&1; }      # FP: the program that starts it
+part() { UB "$FP run $APP spawn ${2:-0} probe 203.0.113.7" > /tmp/probe.$1 2>&1; }                    # ... the same questions from a part of the app that it starts through Flatpak's portal; 4: sandboxed, 8: without network
 
 mkrepo() {   # build runtime + apps in /root/repo, signed with a throw-away key
   export GNUPGHOME=/root/gpg; mkdir -p -m700 $GNUPGHOME
@@ -640,6 +706,13 @@ tor)
   o=$(U 'privos-net list --json'); ck "privos-net knows that it runs" "$(echo "$o" | grep -q "\"$APP\": 1"; echo $?)" "$o"
   sleep 5; ck "... and the group is gone when it has ended" "$(! ls /sys/fs/cgroup/privosapps.slice/ | grep -q "^app-$APP-"; echo $?)" "$(ls /sys/fs/cgroup/privosapps.slice/ | tr '\n' ' ')"
   probe own; ck "launcher entry: through Tor, like before" "$([ "$(pv own tcp_peer)" = "$(pv net tcp_peer)" ] && [ "$(pv own udp_peer)" = send-EPERM ] && ! grep -q flatpak /tmp/peer.log; echo $?)" "tcp=$(pv own tcp_peer) udp=$(pv own udp_peer)"
+  # --- a part that the app starts through Flatpak's portal: it is started by the portal, not by the app
+  (UB "$FP run $APP spawn 0 sleep 7" > /dev/null 2>&1 &); sleep 5; n=$(cat /sys/fs/cgroup/privosapps.slice/app-$APP-*/cgroup.events | grep -c 'populated 1')
+  ck "a part that the app starts through Flatpak's portal is in a group of the app, too" "$([ "$n" = 2 ]; echo $?)" "$n groups; $(for p in $(pgrep -u user -x ftest); do cut -d: -f3 /proc/$p/cgroup; done | sort -u | tr '\n' ' ')"
+  part part; ck "... it goes through Tor" "$([ "$(pv part spawn)" = ok ] && [ "$(pv part tcp_peer)" = "$(pv net tcp_peer)" ] && [ "$(pv part udp_peer)" = send-EPERM ] && ! grep -q flatpak /tmp/peer.log; echo $?)" "spawn=$(pv part spawn) tcp=$(pv part tcp_peer) udp=$(pv part udp_peer)"
+  part alone 12; ck "... or it has no network at all, when the app starts it that way (a browser's page)" "$([ "$(pv alone uid)" != "" ] && [ "$(pv alone ifaces)" = lo ]; echo $?)" "spawn=$(pv alone spawn) ifaces=$(pv alone ifaces)"
+  sleep 3; t0=$(date +%s%N); UB "sh -c 'for i in 1 2 3 4 5; do /usr/bin/flatpak run $APP hello; done'" > /dev/null; t1=$(date +%s%N); UB "sh -c 'for i in 1 2 3 4 5; do $FP run $APP hello; done'" > /dev/null; t2=$(date +%s%N)
+  echo "INFO|the group of an app costs $(( (t2 - t1 - t1 + t0) / 5000000 )) ms at its start ($(( (t1 - t0) / 5000000 )) ms without it)"
   # --- Hardware Spoof: what /usr/lib/privos/spoof writes at the start of the computer
   printf 'force_gl_renderer=NVIDIA GeForce RTX 4090/PCIe/SSE2\nforce_vk_devicename=A card (with "signs" and $words)\n' > /run/privos/spoof-apps; chmod 644 /run/privos/spoof-apps
   probe spoofed; ck "Hardware Spoof: the app gets the other name of the graphics card" "$([ "$(pv spoofed card_gl)" = 'NVIDIA GeForce RTX 4090/PCIe/SSE2' ] && [ "$(pv spoofed card_vk)" = 'A card (with "signs" and $words)' ]; echo $?)" "gl=$(pv spoofed card_gl) vk=$(pv spoofed card_vk)"
@@ -647,10 +720,12 @@ tor)
   # --- the rules of Settings > Apps
   o=$(U "privos-net block $APP --json"); probe blocked
   ck "no internet: TCP is refused at once, UDP is refused, the app itself runs" "$(echo "$o" | grep -q '"ok": true' && [ "$(pv blocked uid)" != "" ] && [ "$(pv blocked tcp_peer)" != "$(pv own tcp_peer)" ] && ! pv blocked tcp_peer | grep -q '^ok'; echo $?)" "tcp=$(pv blocked tcp_peer) udp=$(pv blocked udp_peer)"
+  part partblocked; ck "... and it holds for a part that the app starts through Flatpak's portal" "$([ "$(pv partblocked spawn)" = ok ] && [ "$(pv partblocked uid)" != "" ] && [ "$(pv partblocked tcp_peer)" = "$(pv blocked tcp_peer)" ] && [ "$(pv partblocked udp_peer)" = "$(pv blocked udp_peer)" ]; echo $?)" "spawn=$(pv partblocked spawn) tcp=$(pv partblocked tcp_peer) udp=$(pv partblocked udp_peer)"
   U "privos-net allow $APP" > /dev/null
   o=$(printf 'wrong-one\n' | U "privos-net vpn $APP --json"); ck "the VPN for it: not without root's password" "$(echo "$o" | grep -q bad-password; echo $?)" "$o"
   echo 'root:privos-test-only-1' | chpasswd; o=$(printf 'privos-test-only-1\n' | U "privos-net vpn $APP --json"); ck "... and with it" "$(echo "$o" | grep -q '"ok": true' && grep -q "^$APP vpn$" /etc/privos/apps.conf; echo $?)" "$o $(grep $APP /etc/privos/apps.conf)"
   probe novpn; ck "it is set to the VPN and none is on: no way out, not even through Tor" "$(! pv novpn tcp_peer | grep -q '^ok' && [ "$(pv novpn tcp_peer)" != "$(pv own tcp_peer)" ] && ! grep -q flatpak /tmp/peer.log; echo $?)" "tcp=$(pv novpn tcp_peer) udp=$(pv novpn udp_peer)"
+  part partnovpn; ck "... nor for a part that the app starts through Flatpak's portal" "$([ "$(pv partnovpn uid)" != "" ] && [ "$(pv partnovpn tcp_peer)" = "$(pv novpn tcp_peer)" ] && ! grep -q flatpak /tmp/peer.log; echo $?)" "spawn=$(pv partnovpn spawn) tcp=$(pv partnovpn tcp_peer) udp=$(pv partnovpn udp_peer)"
   o=$(U "privos-run $APP -- /usr/bin/python3 -c 'print(5)' 2>&1"); ck "another program cannot start under its name" "$([ "$(echo "$o" | grep -c '^5')" = 0 ]; echo $?)" "$o"
   o=$(U "privos-run $APP -- flatpak run --command=sh org.privos.FlatpakBig 2>&1"); ck "... nor another Flatpak app" "$(! echo "$o" | grep -q hello; echo $?)" "$(echo "$o" | head -n 2)"
   U "privos-net tor $APP" > /dev/null; ck "back to Tor: the list is empty again" "$(! grep -q "^$APP" /etc/privos/apps.conf; echo $?)" ""
@@ -782,13 +857,17 @@ def through_vpn(vm):
     r = t.sh("printf '%%s\\n' %s | su - user -c 'privos-net vpn %s --json'" % (PW, APP))
     check('root allows the app to use the VPN', '"ok": true' in r, r)
 
-    def probe():
+    def probe(how='probe'):
         t.seen(reset=True)
-        out = t.sh("su - user -c 'export XDG_RUNTIME_DIR=/run/user/1000; dbus-run-session -- /usr/lib/privos/bin/flatpak run %s probe 203.0.113.7' 2>&1" % APP, 90)
+        out = t.sh("su - user -c 'export XDG_RUNTIME_DIR=/run/user/1000; dbus-run-session -- /usr/lib/privos/bin/flatpak run %s %s 203.0.113.7' 2>&1" % (APP, how), 90)
         return dict(re.findall(r'^(\w+)=(.*)$', out, re.M)), t.seen(reset=True)
     f, s = probe()
     check('it gets through: TCP and UDP', f.get('tcp_peer', '').startswith('ok') and f.get('udp_peer', '').startswith('ok'), {k: f.get(k) for k in ('tcp_peer', 'udp_peer')})
     check('... from the address inside the tunnel', s['served'].get('tcp from 10.0.0.2') and s['served'].get('udp from 10.0.0.2') and not [k for k in s['served'] if '192.168.77.10' in k], s['served'])
+    f, s2 = probe('spawn 0 probe')
+    check("a part that the app starts through Flatpak's portal goes the same way", f.get('tcp_peer', '').startswith('ok') and f.get('udp_peer', '').startswith('ok') and s2['served'].get('tcp from 10.0.0.2') and s2['served'].get('udp from 10.0.0.2')
+          and not [k for k in s2['served'] if '192.168.77.10' in k], ({k: f.get(k) for k in ('spawn', 'tcp_peer', 'udp_peer')}, s2['served']))
+    s['wire'] = {**s['wire'], **s2['wire']}
     odd = [k for k in s['wire'] if k not in ('ARP', 'DHCP', 'UDP 192.168.77.10 > 198.51.100.9:51820')]
     check('... and the wire sees only WireGuard', not odd, odd)
     t.sh("su - user -c 'privos-net tor %s'" % APP)

@@ -89,6 +89,7 @@ class Session:
         import privos_install as pi
         self.head = stick.header(self.luks)
         slots, saved = self.head['slots'], load(NAMES)
+        self.works = {n: stick.chip_check(b) for n, b in self.head['blobs'].items()}
         self.names = {n: saved.get(str(n)) if isinstance(saved.get(str(n)), dict) and saved[str(n)].get('kind') == k else {'kind': k} for n, k in slots.items()}
         self.sticks = []
         for d in pi.list_disks():
@@ -116,8 +117,9 @@ class Session:
             return {'ok': True, 'encrypted': False, 'unlocked': self.open}
         here = {s['slot'] for s in self.sticks}
         return {'ok': True, 'encrypted': True, 'unlocked': self.open, 'pulled': load(CONFIG).get('pulled', 'nothing'),
-                'ways': [{'slot': n, 'kind': k or 'phrase', 'name': self.names[n].get('name') or '', 'made': self.names[n].get('made') or 0, 'here': n in here}
+                'ways': [{'slot': n, 'kind': k or 'phrase', 'name': self.names[n].get('name') or '', 'made': self.names[n].get('made') or 0, 'here': n in here, 'works': self.works.get(n, 'ok')}
                          for n, k in sorted(self.head['slots'].items())],
+                'chip': stick.chip(),
                 'sticks': [{k: v for k, v in s.items() if k != 'key'} for s in self.sticks],
                 'ready': [s['slot'] for s in self.sticks if s['slot'] is not None and s['key'][0] == 'stick']}
 
@@ -144,6 +146,14 @@ class Session:
             data = code if k == 'code' else typed if k in ('phrase', '') else ''
             if data and stick.opens(self.luks, data.encode(), n) == n:
                 return data.encode()
+        for n, blob in self.head['blobs'].items():                  # (as late as this: the chip counts wrong ones)
+            if n in slots and self.works[n] == 'ok':
+                try:
+                    data = stick.secret('chip', stick.chip_open(blob, typed), typed)
+                except stick.StickError:
+                    continue
+                if stick.opens(self.luks, data, n) == n:
+                    return data
         raise Refused('have')
 
     def make(self, req):
@@ -174,6 +184,12 @@ class Session:
         self.names[slot] = {'kind': kind, 'name': s['name'], 'id': stick.key_id(key), 'made': int(time.time())}
         return [s['slot']] if s['slot'] is not None else []
 
+    def chip(self, phrase, have):
+        """the chip of this computer, with a passphrase"""
+        have = self.way_in(have)
+        blob, key = stick.chip_make(phrase)
+        self.names[stick.add(self.luks, have, 'chip', stick.secret('chip', key, phrase), blob=blob)] = {'kind': 'chip', 'made': int(time.time())}
+
     def new(self, kind, data, have):
         """a code or a passphrase"""
         self.names[stick.add(self.luks, self.way_in(have), kind, stick.secret(kind, phrase=data))] = {'kind': kind, 'made': int(time.time())}
@@ -198,9 +214,17 @@ class Session:
             new, gone = req.get('new'), [req['slot']] if req.get('slot') is not None else []
             if not isinstance(new, str) or len(new) < 8:
                 raise Refused('short')
-            if any(slots.get(n) not in ('phrase', '') for n in gone):
+            if any(slots.get(n) not in ('phrase', 'chip', '') for n in gone):
                 raise Refused('what')
             self.new('phrase', new, have)
+        elif what == 'chip':                                        # after that no passphrase opens the disk alone: that is what it is for
+            new = req.get('new')
+            if not isinstance(new, str) or len(new) < 8:
+                raise Refused('short')
+            if 'code' not in slots.values():
+                raise Refused('code')                               # (chips are cleared by a new firmware, and break with their computer)
+            gone = [n for n, k in slots.items() if k in ('chip', 'phrase', '')]
+            self.chip(new, have)
         elif what == 'remove':
             gone = [req.get('slot')]
             if gone[0] not in slots or slots[gone[0]] == 'code':

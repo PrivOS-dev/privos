@@ -83,6 +83,11 @@ The editor cuts, draws arrows, boxes, lines and marks, writes text, and puts **b
 under them is not in the file. *Save* replaces the screenshot (a picture that is not a screenshot stays, and the edited one is saved next to it); *Copy* puts the picture
 into the clipboard.
 
+## Sharing the screen
+
+Discord and other apps can show your screen, or one window, to others. PrivOS asks which one, and a **red sign** in the bar stays as long as somebody sees it; a click on
+the sign ends it. Notifications and the open vault stay black for the others. More in [FLATPAK.md](FLATPAK.md), "Sharing the screen".
+
 ## Music
 
 When a program plays something (the browser, a player from Flathub), the bar shows a small sign with the title. A click opens the card with pause, next, back and the position; the

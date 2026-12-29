@@ -16,6 +16,7 @@ mount
 rmdir
 sed
 setsid
+sha256sum
 sleep
 sort
 switch_root
@@ -27,6 +28,7 @@ umount
 uname
 xargs
 # for an encrypted root (rd.luks.uuid=...): the installer offers disk encryption when cryptsetup is installed. privos-unlock asks for the passphrase or
-# the emergency code and waits for the key stick
+# the emergency code and waits for the key stick; privos-tpm asks the chip of the computer
 ?cryptsetup
 ?privos-unlock
+?privos-tpm

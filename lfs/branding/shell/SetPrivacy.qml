@@ -35,6 +35,7 @@ ColumnLayout {
 
     SetAppLock { visible: !Role.priv }
     SetKeystick {}
+    SetSecureBoot {}
 
     SetCard {
         title: I18n.tr("Vault")

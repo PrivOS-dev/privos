@@ -80,8 +80,8 @@ def add_kernel_args(text, args):
 
 
 def ignore_saved_entry(text):
-    new = text.replace('if [ -s "${prefix}/grubenv" ]; then', 'if [ 1 = 2 ]; then')
-    if new == text:
+    new, n = re.subn(r'if \[ -[fs] "\$\{prefix\}/grubenv" \]; then', 'if [ 1 = 2 ]; then', text)
+    if n != 1:
         raise RuntimeError('grub.cfg: the grubenv block was not found')
     return new
 

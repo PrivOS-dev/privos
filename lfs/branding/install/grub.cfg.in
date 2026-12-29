@@ -5,18 +5,24 @@ set gfxpayload=auto
 
 # The environment block (grubenv, next to this file) keeps a choice between starts: saved_entry stays, next_entry is used once.
 # privos-gfxwatch sets saved_entry=privos-safe when a graphics driver left the computer without a screen; `privos-gfxmode auto` undoes it.
+# (With Secure Boot everything that is read here has a signature, only this block has none: so nothing but these two choices is taken from it.)
 set default=privos
-if [ -s "${prefix}/grubenv" ]; then
-    load_env
+if [ -f "${prefix}/grubenv" ]; then
+    load_env --skip-sig saved_entry next_entry
     if [ -n "${saved_entry}" ]; then set default="${saved_entry}"; fi
     if [ -n "${next_entry}" ]; then set default="${next_entry}"; set next_entry=; save_env next_entry; fi
 fi
 
 # Two versions of PrivOS can be on the disk (privos-update). builds.cfg, next to this file, says which one starts and which is the other one;
 # without it there is one, with the plain names. The initramfs takes the /usr and the /etc of the build that privos.build= names.
+# (builds.old.cfg: what was there before, for the moment in which the new one has no signature yet)
 if [ -s "${prefix}/builds.cfg" ]; then source "${prefix}/builds.cfg"; fi
+if [ -z "${privos_build}" ]; then
+    if [ -s "${prefix}/builds.old.cfg" ]; then source "${prefix}/builds.old.cfg"; fi
+fi
 set privos_id=
 if [ -n "${privos_build}" ]; then set privos_id="privos.build=${privos_build}"; fi
+if [ -n "${privos_locked}" ]; then set privos_id="${privos_id} ${privos_locked}"; fi
 
 set privos_args="rw loglevel=3 logo.nologo ipv6.disable=1 slab_nomerge vsyscall=none randomize_kstack_offset=on init_on_alloc=1 page_alloc.shuffle=1 debugfs=off lockdown=integrity console=ttyS0,115200 console=tty0"
 set privos_root="@ROOT@"
@@ -27,30 +33,31 @@ if [ -f @BOOT@/ucode.img ]; then
     set privos_other_initrd="@BOOT@/ucode.img $privos_other_initrd"
 fi
 
-menuentry "PrivOS" --id privos {
+# (--unrestricted: with Secure Boot this GRUB has no command line and asks for no password, and starts only what says that it needs none)
+menuentry "PrivOS" --unrestricted --id privos {
     linux @BOOT@/vmlinuz-privos${privos_files} $privos_root $privos_id $privos_args quiet
     initrd $privos_initrd
 }
-menuentry "PrivOS (safe graphics: no GPU driver, firmware framebuffer)" --id privos-safe {
+menuentry "PrivOS (safe graphics: no GPU driver, firmware framebuffer)" --unrestricted --id privos-safe {
     linux @BOOT@/vmlinuz-privos${privos_files} $privos_root $privos_id $privos_args nomodeset
     initrd $privos_initrd
 }
-menuentry "PrivOS (text mode, boot messages visible)" --id privos-text {
+menuentry "PrivOS (text mode, boot messages visible)" --unrestricted --id privos-text {
     linux @BOOT@/vmlinuz-privos${privos_files} $privos_root $privos_id $privos_args privos.start=text loglevel=6
     initrd $privos_initrd
 }
-menuentry "PrivOS (rescue shell)" --id privos-rescue {
+menuentry "PrivOS (rescue shell)" --unrestricted --id privos-rescue {
     linux @BOOT@/vmlinuz-privos${privos_files} $privos_root $privos_id $privos_args systemd.unit=rescue.target loglevel=6
     initrd $privos_initrd
 }
 if [ -n "${privos_other}" ]; then
-    menuentry "PrivOS, the other version (${privos_other_name})" --id privos-other {
-        linux @BOOT@/vmlinuz-privos${privos_other_files} $privos_root privos.build=${privos_other} $privos_args $privos_other_args quiet
+    menuentry "PrivOS, the other version (${privos_other_name})" --unrestricted --id privos-other {
+        linux @BOOT@/vmlinuz-privos${privos_other_files} $privos_root privos.build=${privos_other} $privos_locked $privos_args $privos_other_args quiet
         initrd $privos_other_initrd
     }
 fi
 if [ "$grub_platform" = efi ]; then
-    menuentry "UEFI firmware settings" {
+    menuentry "UEFI firmware settings" --unrestricted {
         fwsetup
     }
 fi

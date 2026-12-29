@@ -33,6 +33,7 @@ cd lfs
 ./stage3.sh I               # the pixel font of the desktop
 ./stage3.sh J               # the graphics drivers: Mesa again, with what its drivers need to be built (clang, SPIR-V tools, the Vulkan loader)
 ./stage3.sh K               # xdg-desktop-portal (files and links for apps in a sandbox), quirc (reads QR codes), GotaTun (the VPN with DAITA)
+./stage3.sh L               # sharing the screen (sdbus-c++, xdg-desktop-portal-hyprland), the chip of the computer (tpm2-tss), GRUB again, for Secure Boot
 
 ./stage2.sh kernel          # the hardened kernel, with one patch: stage2/kernel-spoof.patch (about 25 minutes; a full rebuild every time)
 python3 -I tools/pick-firmware.py rootfs \
@@ -46,7 +47,7 @@ python3 -I tools/pick-firmware.py rootfs \
 IMG=privos-new.img STAGE=stage ./mkimage.sh 5G     # a bootable hybrid image (BIOS + UEFI), under a NEW name
 ```
 
-Each `stage3.sh` set is resumable and can be repeated. The sources of stages A to K are listed with their addresses in
+Each `stage3.sh` set is resumable and can be repeated. The sources of stages A to L are listed with their addresses in
 `lfs/stage3/` (`wget-list-A`, `fetch-B.sh`, `F-sources.txt`, `G-sources.txt` with `fetch-G.sh`, `fetch-H.py`, `fetch-IJK.sh`, ...). The files
 `*-sources.sha256` there pin the checksums from stage F on; they were recorded when the files were first downloaded (trust on
 first use; the small Rust pieces of the stages J and K against the lists of the projects that use them). A release has all of them
@@ -110,16 +111,19 @@ Run a single test by hand on a disposable copy (`cp --reflink=always`):
 | `screenstest.py` | several monitors: four virtual ones (a test module, `screensmod.py`, built from the kernel's own source tree and never part of an image) that come and go while the desktop runs and while it is locked; another monitor on the same socket; monitors at a second graphics card |
 | `settingstest.py`, `shelltest.py`, `gwtest.py` | the Settings window, the shell, the Gateway |
 | `appnettest.py` | Tor, the VPN or nothing, app by app: `--host` the rules, the list and the root helper; in a VM what really leaves the network card, and the net watcher |
-| `flatpaktest.py`, `appstest.py`, `portaltest.py` | Flatpak with a repository that is built inside the VM (install, update, damaged and unsigned updates, the daily updates, the sandbox); the helper of the Apps window; an app in its sandbox gets a file, opens a link, shows a notification |
+| `flatpaktest.py`, `appstest.py`, `portaltest.py` | Flatpak with a repository that is built inside the VM (install, update, damaged and unsigned updates, the daily updates, the sandbox); the helper of the Apps window; an app in its sandbox gets a file, opens a link, shows a notification, and does not reach programs outside (the terminal, the session bus) |
 | `opentest.py`, `filestest.py` | files open in the right program and leave no trace; the helper of *Files* and the vault |
 | `keeptest.py` | passwords, 2FA codes and notes in the vault (`--host`: against the numbers of the standards); in a VM a login is typed into a real window and a QR code read from the screen |
 | `extrastest.py` | the app lock, screenshots and their editor, music, the night light, with real keys and a real mouse |
 | `sharetest.py` | photos from the phone and files over Tor: `--host` with a real browser as the phone and with visitors who mean harm; in a VM the windows, the hole in the firewall and the box around the servers |
 | `spooftest.py` | the Hardware Spoof: `--host` the list of parts and the root side; in a VM what `/proc`, `/sys`, the processor itself and the drivers say with it, and that a wrong setting stops nothing |
+| `casttest.py` | sharing the screen: an app in a sandbox asks for it as Discord does; every picture it gets is compared with the real screen, the notifications and the open vault must be black, the sound is listened to. With `--card` on a pretend graphics card, where the app takes the pictures out of the memory of the card |
+| `secureboottest.py` | Secure Boot: without arguments the keys, signatures and power cuts against a made-up UEFI; in a VM whose UEFI enforces it, everything that must not start is tried: changed files, another loader, the kernel without its loader, somebody else's disk, the command line, other keys; an update, and the way back |
+| `chiptest.py` | the chip of the computer (TPM 2.0) as a key of the disk, with a chip made of software (needs `swtpm`): without arguments the program that talks to it, also with somebody on the wires; in a VM another computer, another chip, too many wrong passphrases, Secure Boot switched on and off, an update |
 | `keysticktest.py` | the key stick: `--host` what is written on a stick and what is left alone; in a VM starts with the stick, without it, with the code, with the passphrase, a second stick, a lost one, pulling it out |
 | `gfxdrawtest.py` | the graphics drivers: `--host` every decision about who draws; in a VM with a made-up card (`screensmod.py`) a driver that works, crashes, hangs, draws wrongly, and a desktop that dies |
 | `memtest.py` | a program eats all the memory, in several ways: it is ended, nothing else is, and the computer answers all the time; a big program that fits is left alone |
-| `hardentest.py` | kernel modules without a signature or with a changed byte are refused; eighteen usual ways to more rights, tried as a normal user; every service is killed once and has to come back |
+| `hardentest.py` | kernel modules without a signature or with a changed byte are refused; eighteen usual ways to more rights, tried as a normal user; nobody can listen to the keyboard at its device file, but a game controller works; every service is killed once and has to come back |
 | `boxtest.py` | `privos-box`: about ninety single actions in real boxes, broken and random profiles, and the same matrix on the kernel of the image |
 | `updatetest.py` | `privos-update install`: every kind of changed setting, the power cut after every step, an update in a VM, a new version that does not start, the way back |
 | `updatenettest.py` | `privos-update check` and `get`, Settings > Updates: signatures, damaged and old descriptions, a download over a connection that breaks; in a VM the whole way from *Look now* to the restart into the new version (a stand-in plays the project's page; the VM has no network card) |

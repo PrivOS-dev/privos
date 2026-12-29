@@ -27,6 +27,7 @@ ShellRoot {
     Notifications {}
     Osd {}
     MediaPanel {}
+    CastPanel {}
     Shot {}
     Launcher {}
     Lock {}

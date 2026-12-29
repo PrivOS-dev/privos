@@ -227,6 +227,17 @@ def build_microcode(root):
     return c.finish()
 
 
+def put(path, data):
+    with open(path + '.tmp', 'wb') as f:
+        f.write(data)
+    if os.path.realpath(path).startswith('/boot/') and os.path.exists('/var/lib/privos/secureboot/files.key'):
+        sys.path.insert(0, '/usr/lib/privos/secureboot')        # Secure Boot: the boot loader reads only what this computer has signed
+        import secureboot
+        secureboot.replace(path + '.tmp', path)
+    else:
+        os.replace(path + '.tmp', path)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--root', default='/')
@@ -287,16 +298,11 @@ def main():
         # kmod needs its own configuration directory only when present; nothing else to copy
 
     raw = c.finish()
-    tmpf = out + '.tmp'
-    with open(tmpf, 'wb') as f:
-        zs = subprocess.run(['zstd', '-q', '-19', '-T0', '-c'], input=raw, stdout=subprocess.PIPE, check=True)
-        f.write(zs.stdout)
-    os.replace(tmpf, out)
+    put(out, subprocess.run(['zstd', '-q', '-19', '-T0', '-c'], input=raw, stdout=subprocess.PIPE, check=True).stdout)
     print('privos-mkinitramfs: %s  %d KiB (%d KiB unpacked, %d modules, kernel %s)' % (
         out, os.path.getsize(out) // 1024, len(raw) // 1024, nmods, kver))
     uc = build_microcode(root)
-    with open(ucode, 'wb') as f:
-        f.write(uc if uc is not None else Cpio().finish())      # no microcode installed: an empty archive keeps the boot entries simple
+    put(ucode, uc if uc is not None else Cpio().finish())       # no microcode installed: an empty archive keeps the boot entries simple
     print('privos-mkinitramfs: %s  %d KiB (early CPU microcode%s)' % (ucode, os.path.getsize(ucode) // 1024, '' if uc else ': none installed'))
 
 

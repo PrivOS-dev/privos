@@ -13,6 +13,7 @@ Scenarios (what the fake gateway handler answers and which kind of session it is
   private           bar of a Private (guest) session
   desktop           bar of the strict Desktop
   desktop-mic       the bar while a program records with the microphone (red microphone), speakers at 45 %
+  desktop-cast      the bar while two apps see the screen, with the card that says so
   desktop-locked    the bar while two locked apps run behind the app lock
   applock           the question for the PIN of a locked app; applock-wrong: after a wrong one, applock-wait: after too many, applock-settings: for the settings of the lock
   desktop-music     the bar while a program plays music; music: with the music card open (two programs)
@@ -30,7 +31,8 @@ Scenarios (what the fake gateway handler answers and which kind of session it is
                     settings-display-card: the graphics card draws, -gfxbad: its driver has crashed, -gfxsafe: started with safe graphics
   apps[-PAGE]       the Apps window with a fake helper (fake apps; nothing is downloaded): apps (Discover with the categories), apps-search,
                     apps-category, apps-nosource, apps-nolist, apps-installed, apps-updates, apps-downloads, apps-sources, apps-app (an app that
-                    is not installed: size and what it may do), apps-app-installed (with the switches), apps-app-risky (very high access)
+                    is not installed: size and what it may do), apps-app-installed (with the switches), apps-app-risky (very high access),
+                    apps-app-x11 (an app that has no window here)
   files-flow        no picture: a scripted run of the Files window's own logic (unlock, copy into the vault and out, move, rename, delete,
                     search, lock, close and open again) against the real helper; prints FLOW-OK / FLOW-FAIL per step
   files[-X]         the Files window with the REAL helper (privos-files backend) on a made-up home folder and a made-up vault (password
@@ -43,7 +45,8 @@ Scenarios (what the fake gateway handler answers and which kind of session it is
                     vault-qr (a 2FA key on the screen), vault-qr-ask (the vault is locked), -saved, -many, -empty
   vault-flow        no picture: a scripted run that presses the keys and buttons of these pages and cards; prints FLOW-OK / FLOW-FAIL per step
   choose[-X]        an app asks for a file, with the real helper on the made-up home folder (choosepreview.py): choose (pictures), choose-save, choose-folder,
-                    choose-files (several names into a folder), choose-app (which program?), choose-app-none, choose-access (may it do something?)
+                    choose-files (several names into a folder), choose-app (which program?), choose-app-none, choose-access (may it do something?),
+                    choose-cast (may it see the screen, or a window?), choose-cast-one, choose-cast-none
   choose-flow       no picture: a scripted run through the choosing; prints FLOW-OK / FLOW-FAIL per step
   share[-X]         photos from the phone and files over Tor (sharepreview.py): share-phone (the code), -phone-here (photos arrive), -phone-vault, -phone-cable, -phone-off
                     (no network), share-send, -send-known (a friend loads), -send-over (everything was loaded), -send-off (no Tor); files-menu, files-menu-empty: the right-click menu
@@ -51,9 +54,11 @@ Scenarios (what the fake gateway handler answers and which kind of session it is
   settings-spoof    the page Hardware Spoof with the real root side in a made-up root folder (spoofpreview.py): -spoof (off), -spoof-picked, -saved, -on, -on-open, -seen,
                     -failed, -vm, -guest
   spoof-flow[-failed]   no picture: a scripted run through that page; prints FLOW-OK / FLOW-FAIL per step
-  settings-privacy-keystick   the card "Key of the disk" on the page Privacy, with the real root side and files as disks (keystickpreview.py): -make, -code, -old, -plain; use a
-                    high window (--size 1280x1900)
-  keystick-flow[-old]   no picture: a scripted run through that card (-old: a disk that only a passphrase opens)
+  settings-privacy-keystick   the card "Key of the disk" on the page Privacy, with the real root side and files as disks (keystickpreview.py): -make, -code, -old, -plain, -chip,
+                    -chip-changed, -setup; use a high window (--size 1280x1900)
+  keystick-flow[-old|-chip]   no picture: a scripted run through that card (-old: a disk that only a passphrase opens; -chip: the chip of the computer)
+  settings-privacy-secureboot   the card "Secure Boot" on the same page, with the real root side and a made-up UEFI (securebootpreview.py): -form, -keys, -on, -unsigned, -old, -none
+  secureboot-flow   no picture: a scripted run through that card
   settings-updates-apps   the card "Browser and apps" on the page Updates (newappspreview.py): -load, -wait, -held, -refused, -off, -fresh, -guest; use a high window
                     (--size 1280x1700). apps-updates-held: the Apps window with an app whose new version wants to do more
   newapps-flow      no picture: a scripted run through that card
@@ -70,6 +75,7 @@ sys.path.insert(0, HERE)
 import choosepreview
 import keystickpreview
 import newappspreview
+import securebootpreview
 import sharepreview
 import spoofpreview
 import vaultpreview
@@ -268,8 +274,9 @@ def send(o):
 def P(i, level, arg='', mode='', ov=None):
     return {'id': i, 'level': level, 'arg': arg, 'mode': mode, 'ov': ov or ['share', i]}
 RISKY = [P('escape', 'critical', 'org.freedesktop.Flatpak', 'talk', ['talk', 'org.freedesktop.Flatpak']), P('fs-home', 'critical', 'home', 'rw', ['filesystem', 'home']),
-         P('x11', 'high', '', '', ['socket', 'x11']), P('audio', 'medium', '', '', ['socket', 'pulseaudio']), P('network', 'medium', '', '', ['share', 'network']),
-         P('gpu', 'low', '', '', ['device', 'dri']), P('wayland', 'low', '', '', ['socket', 'wayland'])]
+         P('audio', 'medium', '', '', ['socket', 'pulseaudio']), P('pipewire', 'medium', 'xdg-run/pipewire-0', 'rw', ['filesystem', 'xdg-run/pipewire-0']),
+         P('network', 'medium', '', '', ['share', 'network']), P('gpu', 'low', '', '', ['device', 'dri']), P('x11', 'low', '', '', ['socket', 'x11']), P('wayland', 'low', '', '', ['socket', 'wayland'])]
+OLD = [P('x11', 'medium', '', 'only', ['socket', 'x11']), P('audio', 'medium', '', '', ['socket', 'pulseaudio']), P('gpu', 'low', '', '', ['device', 'dri'])]
 CALM = [P('fs-xdg', 'medium', 'xdg-pictures', 'rw', ['filesystem', 'xdg-pictures']), P('gpu', 'low', '', '', ['device', 'dri']), P('wayland', 'low', '', '', ['socket', 'wayland']),
         P('ipc', 'low', '', '', ['share', 'ipc'])]
 def app(i, name, summary, dev, cats, verified, ver, icon=''):
@@ -293,7 +300,7 @@ INSTALLED = [dict(id='org.example.Notebook', name='Notebook', version='1.9', bra
              dict(id='org.freedesktop.Platform.GL.default', name='Mesa', version='', branch='24.08', remote='flathub', size=388000000, ref='runtime/org.freedesktop.Platform.GL.default/x86_64/24.08', kind='runtime', options='')]
 if 'installed' in sc or sc == 'apps-updates':
     pass
-elif sc in ('apps', 'apps-search', 'apps-category', 'apps-app', 'apps-app-risky', 'apps-app-confirm', 'apps-nolist', 'apps-nosource', 'apps-sources', 'apps-downloads'):
+elif sc in ('apps', 'apps-search', 'apps-category', 'apps-app', 'apps-app-x11', 'apps-app-risky', 'apps-app-confirm', 'apps-nolist', 'apps-nosource', 'apps-sources', 'apps-downloads'):
     INSTALLED = INSTALLED[:0] if sc in ('apps-nosource', 'apps-nolist') else INSTALLED[:1] + INSTALLED[3:4]
 KEY = {'fingerprint': '6E5C05D979C76DAF93C081354184DD4D907A7CAE', 'uid': 'Flathub Repo Signing Key', 'valid_until': 1812000000}
 REMOTES = [] if sc == 'apps-nosource' else [{'name': 'flathub', 'url': 'https://dl.flathub.org/repo/', 'options': '', 'title': 'Flathub', 'keys': [KEY]}]
@@ -329,7 +336,7 @@ def answer(req):
         own = RISKY if sc == 'apps-app-installed' else CALM
         return {'own': own, 'effective': eff, 'override': {'sockets': ['!x11']} if sc == 'apps-app-installed' else {}, 'worst': 3 if sc == 'apps-app-installed' else 1}
     if c == 'app_remote':
-        perms = RISKY if sc in ('apps-app-risky', 'apps-app-confirm') else CALM
+        perms = RISKY if sc in ('apps-app-risky', 'apps-app-confirm') else OLD if sc == 'apps-app-x11' else CALM
         return {'ref': req.get('ref'), 'download_size': 41800000, 'installed_size': 118000000, 'runtime': 'org.freedesktop.Platform/x86_64/24.08', 'commit': 'abc', 'date': '',
                 'permissions': {'own': perms, 'effective': perms, 'override': {}, 'worst': 3 if sc in ('apps-app-risky', 'apps-app-confirm') else 1}}
     if c == 'updates':
@@ -350,10 +357,13 @@ CONTENT = {
     'keystick-flow': '        KeystickFlow { anchors.fill: parent }\n',
     'newapps-flow': '        NewAppsFlow { anchors.fill: parent }\n',
     'keystick-flow-old': '        KeystickFlow { anchors.fill: parent }\n',
+    'keystick-flow-chip': '        KeystickFlow { anchors.fill: parent }\n',
+    'secureboot-flow': '        SecureBootFlow { anchors.fill: parent }\n',
     'gateway': '        GatewayPanel { anchors.fill: parent }\n        Bar { width: parent.width }\n',
     'private': '        DesktopSummary { x: 20; y: Theme.bar + 20; width: implicitWidth; height: implicitHeight }\n        DesktopText { x: parent.width - width - 20; y: Theme.bar + 20; width: implicitWidth; height: implicitHeight; maxHeight: parent.height - Theme.bar - 40 }\n        Bar { width: parent.width }\n',
     'desktop': '        DesktopSummary { x: 20; y: Theme.bar + 20; width: implicitWidth; height: implicitHeight; Component.onCompleted: Net.refresh() }\n        DesktopText { x: parent.width - width - 20; y: Theme.bar + 20; width: implicitWidth; height: implicitHeight; maxHeight: parent.height - Theme.bar - 40 }\n        Bar { width: parent.width }\n',
     'applock': '        Bar { width: parent.width }\n        Rectangle { anchors.fill: parent; color: "black"; opacity: 0.6 }\n        AppLockCard { anchors.centerIn: parent }\n',
+    'desktop-cast': '        Bar { width: parent.width }\n        CastList { x: parent.width - width - Theme.gap; y: Theme.bar + Theme.gap }\n',
     'music': '        Bar { width: parent.width }\n        MediaCard { x: parent.width - width - Theme.gap; y: Theme.bar + Theme.gap }\n',
     'shot': '        Rectangle { anchors.fill: parent; color: Theme.bg }\n        ShotEditor { id: shot; anchors.fill: parent; file: "@ROOT@/screenshot-2026-01-31-120000.png"; tool: "arrow"\n'
             '            Timer { interval: 900; running: true; onTriggered: { shot.steps = @STEPS@; shot.make("@OUT@", ok => console.log(ok ? "SHOT-OK" : "SHOT-FAILED")); } } }\n',
@@ -804,7 +814,7 @@ def prepare(root, sc, size):
         os.chmod(fakeapps, 0o755)
         patch('AppsStore.qml', [('readonly property var command: ["privos-flatpak", "backend"]', 'readonly property var command: ["%s"]' % fakeapps)])
         page = {'apps-installed': 'installed', 'apps-updates': 'updates', 'apps-updates-held': 'updates', 'apps-downloads': 'downloads', 'apps-sources': 'sources'}.get(sc, 'discover')
-        app = {'apps-app': 'org.example.PixelPaint', 'apps-app-installed': 'org.example.ChessClub', 'apps-app-risky': 'org.example.SoundMixer', 'apps-app-confirm': 'org.example.SoundMixer'}.get(sc, '')
+        app = {'apps-app': 'org.example.PixelPaint', 'apps-app-x11': 'org.example.ChessClub', 'apps-app-installed': 'org.example.ChessClub', 'apps-app-risky': 'org.example.SoundMixer', 'apps-app-confirm': 'org.example.SoundMixer'}.get(sc, '')
         patch('Session.qml', [('property bool appsOpen: false', 'property bool appsOpen: true'), ('property string appsPage: "discover"', 'property string appsPage: "%s"' % page),
                               ('property string appsApp: ""', 'property string appsApp: "%s"' % app)])
         if sc == 'apps-app-confirm':
@@ -838,6 +848,8 @@ def prepare(root, sc, size):
     content = CONTENT.get('applock' if sc.startswith('applock') else kind, CONTENT['desktop'])
     if sc in ('shot', 'desktop-shot'):
         shot_picture(os.path.join(root, 'screenshot-2026-01-31-120000.png'))
+    if sc == 'desktop-cast':
+        patch('Casting.qml', [('property var list: []', 'property var list: [{ line: null, app: "discord", what: "screen", name: "DP-1" }, { line: null, app: "org.example.Meet", what: "window", name: "Timetable of the north line - Zen Browser" }]')])
     if sc == 'desktop-shot':
         patch('Session.qml', [('property string shot: ""', 'property string shot: "%s/screenshot-2026-01-31-120000.png"' % root)])
         content += '        ShotCard { x: parent.width - width - Theme.gap; y: parent.height - height - Theme.gap }\n'
@@ -1020,12 +1032,14 @@ def compile_check(root):
     return len(errs) + (0 if done else 1)
 
 
-FLOWS = ('files-flow', 'choose-flow', 'vault-flow', 'share-flow', 'spoof-flow', 'spoof-flow-failed', 'keystick-flow', 'keystick-flow-old', 'newapps-flow')
+FLOWS = ('files-flow', 'choose-flow', 'vault-flow', 'share-flow', 'spoof-flow', 'spoof-flow-failed', 'keystick-flow', 'keystick-flow-old', 'keystick-flow-chip',
+         'secureboot-flow', 'newapps-flow')
 
 
 def root_side(sc):
     """the pages of the settings with a root side of their own: (module, page, file name of its flow)"""
     return (spoofpreview, 'spoof', 'SpoofFlow.qml') if 'spoof' in sc else (keystickpreview, 'privacy', 'KeystickFlow.qml') if 'keystick' in sc else (
+        securebootpreview, 'privacy', 'SecureBootFlow.qml') if 'secureboot' in sc else (
         newappspreview, 'updates', 'NewAppsFlow.qml') if sc.startswith(('settings-updates-apps', 'newapps-flow', 'apps-updates-held')) else None
 
 

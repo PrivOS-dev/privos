@@ -1,0 +1,4 @@
+#!/bin/sh
+# The session bus of the desktop (dbus-run-session starts it, see privos-desktop). Its socket goes into the folder of the session, which only this user can open and no app gets
+# unnoticed. The usual place is /tmp, and an app may ask for /tmp: whoever reaches this socket starts any program, outside of its sandbox.
+exec dbus-daemon "$@" "--address=unix:dir=$XDG_RUNTIME_DIR"

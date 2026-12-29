@@ -3,8 +3,8 @@ import Quickshell
 import Quickshell.Io
 import "portal.js" as Ask
 
-// What an app from Flathub asks the desktop for: which file it may have, where it may save one, which program shall open something, or whether it may do
-// something. The app asks xdg-desktop-portal, that asks privos-portal (branding/portal), and that asks here: every question is a connection of its own to the
+// What an app from Flathub asks the desktop for: which file it may have, where it may save one, which program shall open something, whether it may see the
+// screen, or whether it may do something. The app asks xdg-desktop-portal, that asks privos-portal (branding/portal), and that asks here: every question is a connection of its own to the
 // socket below, one line of JSON comes in and one goes back. When the connection ends (the app is gone, or does not want it any more), so does the window.
 Scope {
     id: root
@@ -16,14 +16,15 @@ Scope {
     function add(line, text) {
         const q = Ask.read(text);
         if (q === null) { line.connected = false; return; }
+        if (q.kind === "casting") { Casting.add(line, q); return; }          // (no question: it sees the screen now, and this lasts as long)
         asked[++count] = { line: line, q: q };
         open = open.concat([count]);
     }
-    function drop(line) { open = open.filter(n => asked[n].line !== line); }
+    function drop(line) { open = open.filter(n => asked[n].line !== line); Casting.drop(line); }
     function answer(n, o) {
         if (open.indexOf(n) < 0) return;
         const line = asked[n].line;
-        line.write(JSON.stringify(o) + "\n");
+        line.write((typeof o === "string" ? o : JSON.stringify(o)) + "\n");
         line.flush();
         drop(line);
     }
@@ -95,7 +96,20 @@ Scope {
                 }
             }
             LazyLoader {
-                active: one.shown && !one.files
+                active: one.shown && one.q.kind === "cast"
+                FloatingWindow {
+                    title: "PrivOS Question"
+                    implicitWidth: 768
+                    implicitHeight: cast.implicitHeight
+                    minimumSize: Qt.size(768, cast.implicitHeight)
+                    maximumSize: Qt.size(768, cast.implicitHeight)
+                    color: Theme.bg
+                    onClosed: one.done({ response: 1 })
+                    CastCard { id: cast; anchors.fill: parent; q: one.q; onAnswered: o => one.done(o) }
+                }
+            }
+            LazyLoader {
+                active: one.shown && !one.files && one.q.kind !== "cast"
                 FloatingWindow {
                     title: "PrivOS Question"
                     implicitWidth: 460

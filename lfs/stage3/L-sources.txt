@@ -1,0 +1,2 @@
+xdg-desktop-portal-hyprland-1.5.0.tar.gz https://github.com/hyprwm/xdg-desktop-portal-hyprland/archive/refs/tags/v1.5.0.tar.gz
+tpm2-tss-4.2.3.tar.gz https://github.com/tpm2-software/tpm2-tss/releases/download/4.2.3/tpm2-tss-4.2.3.tar.gz

@@ -253,8 +253,12 @@ def host():
     ids = [i["id"] for i in items]
     check("the permission list is sorted worst first and has the right levels",
           items[0]["level"] == "critical" and perms.worst(items) == 3 and dict((i["id"], i["level"]) for i in items).get("escape") == "critical"
-          and dict((i["id"], i["level"]) for i in items).get("x11") == "high" and dict((i["id"], i["level"]) for i in items).get("gpu") == "low",
+          and dict((i["id"], i["level"]) for i in items).get("x11") == "low" and dict((i["id"], i["level"]) for i in items).get("gpu") == "low",
           ids)
+    x11 = [[(i["id"], i["level"], i["mode"]) for i in perms.describe(perms.parse("[Context]\nsockets=%s;\n" % s)) if i["id"].startswith("x11")]
+           for s in ("x11", "fallback-x11", "x11;wayland", "wayland;fallback-x11")]
+    check("an app that knows only X11 is told apart: PrivOS has none, so it has no window here",
+          x11 == [[("x11", "medium", "only")], [("x11", "medium", "only")], [("x11", "low", "")], [("x11-fallback", "low", "")]], x11)
     fs = {i["id"]: i for i in items}
     check("a folder permission says which folder and whether it may change it", fs.get("fs-home", {}).get("mode") == "ro" and fs.get("fs-xdg", {}).get("arg") == "xdg-documents",
           [(i["id"], i.get("arg"), i.get("mode")) for i in items if i["id"].startswith("fs")])
@@ -297,8 +301,15 @@ def host():
     nothing = perms.parse("")
     asks = {"nothing new": (own, []), "the network": (own.replace("ipc;", "ipc;network;"), ["network"]), "a folder that it may only read now": (own.replace("download:ro", "download"), ["fs-xdg"]),
             "all your files": (own.replace("xdg-download:ro;", "xdg-download:ro;home;"), ["fs-home"]), "the graphics card and a tray": (own + "devices=dri;\n[Session Bus Policy]\norg.kde.StatusNotifierWatcher=talk\n", []),
-            "programs outside the sandbox": (own + "[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n", ["escape"]), "less than before": ("[Context]\nshared=ipc;\n", []),
-            "something nobody knows": (own + "devices=laser;\n", ["other-devices"])}
+            "programs outside the sandbox": (own + "[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n", ["escape"]),
+            "the window manager's own socket": (own.replace("xdg-download:ro;", "xdg-download:ro;xdg-run/hypr:ro;"), ["escape"]), "less than before": ("[Context]\nshared=ipc;\n", []),
+            "the sockets of the computer": (own.replace("xdg-download:ro;", "xdg-download:ro;/run/privos;"), ["escape"]),
+            "the settings of the desktop, to change them": (own.replace("xdg-download:ro;", "xdg-download:ro;~/.config;"), ["escape"]),
+            "... only to read them": (own.replace("xdg-download:ro;", "xdg-download:ro;xdg-config/hypr:ro;"), ["fs-other"]),
+            "what other apps may do": (own.replace("xdg-download:ro;", "xdg-download:ro;xdg-data/flatpak/overrides:create;"), ["escape"]),
+            "a folder for its settings": (own.replace("xdg-download:ro;", "xdg-download:ro;~/.config/chat:create;"), ["fs-path"]),
+            "something nobody knows": (own + "devices=laser;\n", ["other-devices"]),
+            "the sound system itself, as Discord does": (own.replace("xdg-download:ro;", "xdg-download:ro;xdg-run/pipewire-0;"), ["pipewire"])}
     got = {k: [p["id"] for p in auto.more(perms.parse(own), perms.parse(v[0]), nothing)] for k, v in asks.items()}
     check("auto: what a new version wants more than the one that is here", got == {k: v[1] for k, v in asks.items()}, got)
     taken = perms.parse("[Context]\nshared=!network;\n")

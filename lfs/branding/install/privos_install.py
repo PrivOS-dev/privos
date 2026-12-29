@@ -59,9 +59,9 @@ MIN_ROOT_GIB = 8
 # (logs, the owner's files, host keys, the machine id). Everything else under / is copied.
 EXCLUDES = ['./proc/*', './sys/*', './dev/*', './run/*', './tmp/*', './mnt/*', './media/*', './lost+found',
             './home/*', './root/*', './var/log/*', './var/tmp/*', './var/cache/*',
-            './var/lib/systemd/random-seed', './var/lib/privos/start-last', './var/lib/privos/keys.json', './var/lib/privos/keystick.json', './var/lib/privos/spoof-trying', './var/lib/privos-update/*', './var/lib/privos-zen/*',
+            './var/lib/systemd/random-seed', './var/lib/privos/start-last', './var/lib/privos/keys.json', './var/lib/privos/keystick.json', './var/lib/privos/secureboot', './var/lib/privos/spoof-trying', './var/lib/privos-update/*', './var/lib/privos-zen/*',
             './etc/machine-id', './etc/ssh/ssh_host_*', './etc/privos/growfs', './etc/privos/live', './etc/issue.d/50-privos-install.issue',
-            './boot/efi/*', './.privos-*']                       # (.privos-*: another version, see privos-update)
+            './boot/efi/*', './boot/*.sig', './boot/grub/*.old.cfg', './.privos-*']                       # (*.sig: Secure Boot of this computer; .privos-*: another version, see privos-update)
 # files under /var/log that other parts of the system expect to exist (made empty, with the live system's owner and mode)
 EMPTY_LOGS = ['var/log/wtmp', 'var/log/btmp', 'var/log/lastlog', 'var/log/faillog']
 EMPTY_DIRS = ['var/log/journal', 'var/cache', 'var/tmp']
@@ -913,7 +913,7 @@ def extra_entries(found):
     out = ['if [ "$grub_platform" = efi ]; then']
     for f in found:
         title = re.sub(r'[^A-Za-z0-9 ._()-]', '', f['title'])
-        out.append('    menuentry "%s" {\n        insmod part_gpt\n        insmod fat\n        insmod chain\n'
+        out.append('    menuentry "%s" --unrestricted {\n        insmod part_gpt\n        insmod fat\n        insmod chain\n'
                    '        search --no-floppy --fs-uuid --set=root %s\n        chainloader %s\n    }' % (title, f['uuid'], f['path']))
     out.append('fi')
     return '\n'.join(out) + '\n'

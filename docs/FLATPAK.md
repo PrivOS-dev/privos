@@ -27,7 +27,7 @@ Not shipped, on purpose:
 * **No setuid `fusermount3`.** The usual program of this name runs as root for everybody. Here it has no rights and passes on one request only: the
   place where an app finds the files that were chosen for it (see "Files, links and questions"). A small root helper mounts that place, for the
   desktop user, and nothing else.
-* **No screen sharing, no camera and no location portal.** An app that asks for one of them is told that it is not there.
+* **No camera and no location portal.** An app that asks for one of them is told that it is not there. (Sharing the screen works: see "Sharing the screen" below.)
 * **No remote is preinstalled.** Nothing is downloaded and no repository is trusted until you run `privos-flatpak setup`.
 
 ## First steps
@@ -100,7 +100,26 @@ An app in a sandbox sees its own folders and nothing else. When it needs somethi
 An app **keeps** what you give it this way: it can open a chosen file again later. `flatpak document-list ORG.EXAMPLE.App` shows these files, and
 `flatpak document-unexport FILE` takes one back. There are no windows of this kind in the *Private* session, because no app can be installed there.
 
-`lfs/tools/portaltest.py` drives all of this in a VM with real keys and a real mouse, and with an app that tries to see more than it was given.
+## Sharing the screen
+
+An app from Flathub can show your screen, or one window, to others: Discord, a browser, OBS.
+
+* The app has a button for it. PrivOS then asks **what** you want to share: a screen or a window, with a small picture of each. Nothing is chosen in advance, and
+  `Esc` shares nothing.
+* As long as it goes on, the bar has a **red sign** with the name of the app. A click on it shows who sees what, and *Stop sharing* ends it at once. So does
+  `privos-shell casting stop` in a terminal, and closing the window that is shared. While the screen is locked no picture goes out.
+* **What the others do not see:** notifications (black boxes), the open vault, questions of PrivOS. If you share one window, they see only that window, also when others lie over it.
+* **Only the app you chose gets the pictures.** Some apps (Discord, OBS) have a connection of their own to PipeWire, the system that carries sound and pictures: for them
+  the pictures of a screen that is shared with another app do not exist there, also when they know the number of the source or lie in wait for it.
+* **Sound:** in Discord there is a switch for the sound next to the choice. The app records what the computer plays; it can do that because it may use the sound.
+* **Discord** needs the VPN for calls and for sharing (*Settings > Apps*): voice and video go over UDP, and Tor has no UDP.
+* **The browser of PrivOS (Zen) cannot share the screen or make video calls:** WebRTC is switched off there, because it can give away addresses. Take another browser from
+  Flathub for that, one that uses the VPN.
+* The picture moves only when something on the screen moves.
+
+`lfs/tools/casttest.py` tries it in a VM: with a program that asks as Discord does, it looks at every picture that arrives, and listens to the sound.
+
+`lfs/tools/portaltest.py` drives the other questions in a VM with real keys and a real mouse, and with an app that tries to see more than it was given.
 
 ## The launcher and icons
 
@@ -171,7 +190,8 @@ network namespace inside the VM; not with Flathub. "Desktop role" is the normal 
 * **Each app can have a way of its own.** *Settings > Apps* shows every app with its way out: **Tor** (what they all have at first), **VPN** or **No
   internet**. The VPN is for apps that Tor cannot carry, such as voice and video calls or games: it needs a VPN that is set up ([VPN.md](VPN.md)) and
   root's password, once for each app. There is no choice that leads out with your own address. An app is recognised by the group of processes
-  that PrivOS starts it in (the kernel's cgroups), and the firewall holds each group to its way: what an app starts belongs to it, and another
+  that PrivOS starts it in (the kernel's cgroups), and the firewall holds each group to its way: what an app starts belongs to it, also the parts
+  that it has started by Flatpak's portal in a sandbox of their own (`flatpak-spawn`: browsers and Steam do that), and another
   program cannot start under its name. Measured with the test app: on *Tor* the test's VPN server sees nothing of it; on *VPN* its TCP and UDP
   arrive there, from the address inside the tunnel, while the wire sees only WireGuard; on *VPN* without a VPN, and on *No internet*, nothing gets out.
 * **What Tor does not do for an app:** it hides the network address from the server, not what the app tells the server. Apps that
@@ -188,7 +208,10 @@ An app's permissions are what it asked for (`flatpak info --show-permissions APP
 |---|---|
 | `--filesystem=host`, `--filesystem=home` | read (and write) almost everything of yours: the sandbox is then mostly gone |
 | `--talk-name=org.freedesktop.Flatpak` | start any program **outside** the sandbox: the sandbox is gone |
-| `--socket=x11` | X11 programs can see each other's keyboard and screen (XWayland) |
+| `--filesystem=xdg-run/hypr`, `xdg-run/wayland-…`, `xdg-run/bus`, `/run/…` | the window manager's or the session bus's own socket: see the whole screen, start programs outside: the sandbox is gone |
+| `--filesystem=xdg-config`, `xdg-config/hypr`, `xdg-data/flatpak` … (not `:ro`) | change what the desktop starts, or what apps may do: the sandbox is gone, too |
+| `--socket=x11` | nothing: PrivOS has no X11 (no Xwayland either). An app without `wayland` next to it has no window here and will hardly start; the *Apps* window says so before the download |
+| `--socket=pulseaudio`, `--filesystem=xdg-run/pipewire-0` | sound: play, but also the microphone and what other programs play. An app can have both ways; to keep it from the microphone take away both. Muting the microphone stops what goes through the sound server; an app with sound may also open the sound card itself (Flatpak gives it `/dev/snd`), and then only the red microphone in the bar shows it. It cannot change the volume of others or anything else in the sound server, so an app that changes the sound of the whole computer (an equalizer) does not work |
 | `--device=all` | every device node |
 | `--share=network` | see above: through Tor, but it is a network |
 | `--socket=session-bus` / `system-bus` | talk to everything on the bus without the filter |

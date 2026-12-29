@@ -10,20 +10,25 @@ A key is 64 random bytes. On the stick it is a record of 96 bytes that look like
 Nothing says what it is for to somebody who does not have the disk. The blocks are where no file system has anything, before the first partition: 64 of
 them from 512 KiB on, and the same again from 768 KiB on. So the files on the stick stay, and one stick can be the key of several computers.
 
-Which slot of the disk is opened in which way is in its header, as tokens: {"type": "privos-key", "keyslots": ["0"], "kind": "stick"|"both"|"phrase"|"code"}."""
+Which slot of the disk is opened in which way is in its header, as tokens: {"type": "privos-key", "keyslots": ["0"], "kind": "stick"|"both"|"phrase"|"chip"|"code"}.
+"chip" is the chip of the computer (TPM) with a passphrase: 64 random bytes that only this chip gives out, and only for the passphrase, with the passphrase behind them. Its token
+has a "blob", too: what branding/src/privos-tpm.c needs to ask the chip."""
+import base64
 import hashlib
 import json
 import os
 import re
 import secrets
 import subprocess
+import sys
 
 KIB, MIB = 1 << 10, 1 << 20
 BLOCK, BLOCKS, FIRST, SECOND = 4096, 64, 512 * KIB, 768 * KIB
 KEY = 64
 LETTERS = '23456789bcdefghjknprstvx'                 # of the emergency code: nothing that looks alike, nothing that keyboards have in different places
 GROUPS = 6
-KINDS = ('stick', 'both', 'phrase', 'code')
+KINDS = ('stick', 'both', 'phrase', 'chip', 'code')
+CHIP = ('ok', 'failed', 'none', 'changed', 'wrong', 'locked', 'other', 'blind')          # the exit codes of privos-tpm, which says what they mean
 SMALLEST = 8 * MIB
 ROOT = os.environ.get('PRIVOS_ROOT', '')             # (tests)
 
@@ -71,7 +76,7 @@ def clean_code(text):
 
 def secret(kind, key=b'', phrase=''):
     """what the disk is opened with"""
-    return {'stick': key, 'both': key + phrase.encode(), 'phrase': phrase.encode(), 'code': phrase.encode()}[kind]
+    return {'stick': key, 'both': key + phrase.encode(), 'phrase': phrase.encode(), 'chip': key + phrase.encode(), 'code': phrase.encode()}[kind]
 
 
 # ------------------------------------------------------------------------------------------------ the stick
@@ -223,18 +228,64 @@ def starts_computers(disk):
                for p in disk.get('partitions') or disk.get('children') or [])
 
 
+# ------------------------------------------------------------------------------------------------ the chip of this computer
+def _chip(*args, input=b''):
+    """-> (one of CHIP, what it said)"""
+    try:
+        r = subprocess.run(['privos-tpm', *args], input=input, capture_output=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print('privos-tpm: %s' % e.__class__.__name__, file=sys.stderr)
+        return 'failed', b''
+    if r.stderr:
+        print(r.stderr.decode('utf-8', 'replace').strip()[-300:], file=sys.stderr)
+    return CHIP[r.returncode] if 0 <= r.returncode < len(CHIP) else 'failed', r.stdout
+
+
+def chip():
+    """'ok': there is one that can be used; 'none', 'locked' (after too many wrong passphrases, for a while), 'blind' (the UEFI tells it nothing about the start)"""
+    return _chip('state')[0]
+
+
+def chip_check(blob):
+    """would it open the disk now? 'ok', or 'changed' (the computer starts differently), 'other' (another chip, or a cleared one), 'locked', 'none', 'failed'"""
+    return _chip('check', blob)[0]
+
+
+def chip_open(blob, phrase):
+    """-> the 64 bytes. A wrong passphrase counts, and after some the chip takes a break"""
+    word, out = _chip('open', blob, input=phrase.encode())
+    if word != 'ok' or len(out) != KEY:
+        raise StickError('chip-' + word, 'the chip does not open it: ' + word)
+    return out
+
+
+def chip_make(phrase):
+    """a new key in the chip -> (blob, 64 bytes); it has opened it once already"""
+    word, out = _chip('make', input=phrase.encode())
+    parts = out.decode('ascii', 'replace').split()
+    if word != 'ok' or len(parts) != 2 or len(parts[1]) != 2 * KEY:
+        raise StickError('chip-' + (word if word != 'ok' else 'failed'), 'the chip takes no key: ' + word)
+    base64.b64decode(parts[0], validate=True)
+    key = bytes.fromhex(parts[1])
+    if chip_open(parts[0], phrase) != key:
+        raise StickError('chip-failed', 'the chip gives back something else')
+    return parts[0], key
+
+
 # ------------------------------------------------------------------------------------------------ the disk
 def header(luks):
-    """-> {'uuid', 'slots': {number: kind or ''}, 'tokens': {number: json}} of an encrypted disk"""
+    """-> {'uuid', 'slots': {number: kind or ''}, 'tokens': {number: json}, 'blobs': {slot: for the chip}} of an encrypted disk"""
     text = _run('cryptsetup', 'luksDump', '--dump-json-metadata', luks).stdout
     d = json.loads(text)
-    out = {'uuid': _run('cryptsetup', 'luksUUID', luks).stdout.decode().strip(), 'slots': {int(n): '' for n in d['keyslots']}, 'tokens': {}}
+    out = {'uuid': _run('cryptsetup', 'luksUUID', luks).stdout.decode().strip(), 'slots': {int(n): '' for n in d['keyslots']}, 'tokens': {}, 'blobs': {}}
     for n, t in d.get('tokens', {}).items():
         if t.get('type') == 'privos-key' and t.get('kind') in KINDS:
             out['tokens'][int(n)] = t
             for s in t.get('keyslots', []):
                 if int(s) in out['slots']:
                     out['slots'][int(s)] = t['kind']
+                    if t['kind'] == 'chip':
+                        out['blobs'][int(s)] = str(t.get('blob') or '')
     return out
 
 
@@ -250,8 +301,8 @@ def _cost(kind):
     return ['--pbkdf', 'pbkdf2', '--pbkdf-force-iterations', '1000'] if kind == 'stick' else ['--pbkdf', 'argon2id']
 
 
-def _mark(luks, slot, kind):
-    _run('cryptsetup', 'token', 'import', luks, input=json.dumps({'type': 'privos-key', 'keyslots': [str(slot)], 'kind': kind}).encode())
+def _mark(luks, slot, kind, **more):
+    _run('cryptsetup', 'token', 'import', luks, input=json.dumps({'type': 'privos-key', 'keyslots': [str(slot)], 'kind': kind} | more).encode())
 
 
 def format_disk(luks, kind, first):
@@ -271,8 +322,8 @@ def open_disk(luks, name, data):
     _run('cryptsetup', 'open', '--allow-discards', '--key-file=-', luks, name, input=data)
 
 
-def add(luks, have, kind, new):
-    """another way to open the disk -> its slot. have: something that opens it now"""
+def add(luks, have, kind, new, **more):
+    """another way to open the disk -> its slot. have: something that opens it now; more: goes into its token"""
     used = header(luks)['slots']
     slot = next((i for i in range(32) if i not in used), None)
     if slot is None:
@@ -289,7 +340,7 @@ def add(luks, have, kind, new):
     try:
         if opens(luks, new, slot) != slot:
             raise StickError('failed', 'the new key does not open the disk')
-        _mark(luks, slot, kind)
+        _mark(luks, slot, kind, **more)
     except StickError:
         remove(luks, slot)
         raise

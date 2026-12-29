@@ -1,0 +1,49 @@
+bubblewrap 0.13.1, a change made for PrivOS (LGPL-2.0-or-later, like bubblewrap itself). Used by H-070-bubblewrap.sh.
+A sandbox that shares the network of the computer (every app with internet) shared the abstract UNIX sockets of all programs outside as well: the terminal of PrivOS (kitty, one
+process for all windows) listens on such a socket and starts any command for the same user, so an app could leave its sandbox while a terminal was open.
+--- a/bubblewrap.c
++++ b/bubblewrap.c
+@@ -33,9 +33,11 @@
+ #include <sys/signalfd.h>
+ #include <sys/capability.h>
+ #include <sys/prctl.h>
++#include <sys/syscall.h>
+ #include <linux/sched.h>
+ #include <linux/seccomp.h>
+ #include <linux/filter.h>
++#include <linux/landlock.h>
+ 
+ #include "utils.h"
+ #include "network.h"
+@@ -2875,6 +2877,21 @@
+     }
+ }
+ 
++/* PrivOS: a sandbox that shares the network of the computer finds the "abstract" sockets
++ * (the ones without a file) of all programs outside there, too. These look at the user who
++ * is asking at best, and that is the same one: a terminal with one process for all its
++ * windows, for example, starts any command for whoever connects to it. Landlock keeps the
++ * sandbox to the abstract sockets of its own. */
++static void
++keep_to_own_abstract_sockets (void)
++{
++  struct landlock_ruleset_attr attr = { .scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET };
++  cleanup_fd int fd = syscall (SYS_landlock_create_ruleset, &attr, sizeof (attr), 0);
++
++  if (fd < 0 || syscall (SYS_landlock_restrict_self, fd, 0) != 0)
++    die_with_error ("Can't keep the sandbox away from abstract sockets (Landlock)");
++}
++
+ int
+ main (int    argc,
+       char **argv)
+@@ -3536,6 +3553,9 @@
+ 
+   set_ambient_capabilities ();
+ 
++  if (!opt_unshare_net)
++    keep_to_own_abstract_sockets ();
++
+   /* Should be the last thing before execve() so that filters don't
+    * need to handle anything above */
+   seccomp_programs_apply ();

@@ -15,6 +15,11 @@ ASKS = {
     'choose-app-none': {'kind': 'app', 'app': 'discord', 'apps': [], 'filename': 'drawing.cdr', 'content_type': 'application/x-cdr'},
     'choose-access': {'kind': 'access', 'app': 'discord', 'title': 'Allow Discord to run in the background?', 'subtitle': 'Discord wants to start with the computer.', 'body': 'You can change this later.',
                       'grant_label': '_Allow', 'deny_label': '_Do not allow', 'choices': [['start', 'Start with the computer', [], 'false']]},
+    'choose-cast': {'kind': 'cast', 'app': 'discord', 'types': 3, 'screens': ['DP-1', 'HDMI-A-1'], 'windows': [
+        {'id': '11', 'address': 'a1', 'class': 'zen', 'title': 'Timetable of the north line - Zen Browser'}, {'id': '12', 'address': 'a2', 'class': 'vim', 'title': 'notes.txt'},
+        {'id': '13', 'address': 'a3', 'class': 'mpv', 'title': 'A film with a rather long name that does not fit into the tile'}, {'id': '14', 'address': 'a4', 'class': 'org.example.Unknown', 'title': ''}]},
+    'choose-cast-one': {'kind': 'cast', 'app': '', 'types': 1, 'screens': ['eDP-1'], 'windows': []},
+    'choose-cast-none': {'kind': 'cast', 'app': 'discord', 'types': 2, 'screens': ['eDP-1'], 'windows': []},
 }
 
 VIEW = '''import QtQuick
@@ -39,12 +44,20 @@ Item {
     }
     Loader { anchors.fill: parent; active: p.files && view.item !== null; sourceComponent: FilesView { store: view.item; onCancelled: p.said = { response: 1 } } }
     Rectangle {
-        visible: !p.files
+        visible: p.q.kind === "cast"
+        anchors.centerIn: parent
+        width: 768; height: cast.implicitHeight
+        color: Theme.bg
+        border.color: Theme.line
+        CastCard { id: cast; anchors.fill: parent; q: p.q.kind === "cast" ? p.q : null; onAnswered: o => p.said = o; Component.onCompleted: if (keys.length > 1) chosen = keys[1] }
+    }
+    Rectangle {
+        visible: !p.files && p.q.kind !== "cast"
         anchors.centerIn: parent
         width: 460; height: card.implicitHeight
         color: Theme.bg
         border.color: Theme.line
-        PortalCard { id: card; anchors.fill: parent; q: p.files ? null : p.q; onAnswered: o => p.said = o }
+        PortalCard { id: card; anchors.fill: parent; q: p.files || p.q.kind === "cast" ? null : p.q; onAnswered: o => p.said = o }
     }
 }
 '''

@@ -19,10 +19,11 @@ OVMF = '/usr/share/edk2/x64'       # UEFI firmware of the host (edk2-ovmf): read
 
 class VM:
     def __init__(self, image, outdir, mem='2G', cpus=2, append_extra='', vga='std', nics=None, direct=True, extra=None,
-                 firmware='bios', bus='virtio', cpu=None, vars_file=None, bootindex=True):
+                 firmware='bios', bus='virtio', cpu=None, vars_file=None, bootindex=True, tpm=None):
         """nics: Liste von QEMU-Argumenten fuer die Netzkarten (Standard: eine User-Net-Karte mit restrict=on, die nichts nach draussen laesst).
         direct=False: wie ein echter PC (Firmware -> GRUB -> Kernel -> initramfs), sonst Direkt-Kernel-Boot (-kernel/-initrd).
-        firmware: 'bios' (SeaBIOS) or 'uefi' (OVMF); only for direct=False.
+        firmware: 'bios' (SeaBIOS), 'uefi' (OVMF) or 'secure' (OVMF that knows Secure Boot; without keys it is in setup mode); only for direct=False.
+        tpm: a folder with the state of a TPM 2.0 chip that the VM gets (swtpm on this computer, or SWTPM=its path; an empty folder is a new chip).
         vars_file: UEFI only: keep the variables (boot entries) in this file between VM runs (made from the template if missing); default = a fresh copy in outdir.
         bus: how the disk is attached: 'virtio' | 'nvme' | 'ahci' | 'usb' (xHCI stick) | 'scsi' (virtio-scsi) | 'sata'= ahci.
         bootindex: False = no `bootindex=0` on the disk. With it QEMU hands OVMF a boot order that makes OVMF drop boot entries it cannot
@@ -47,16 +48,21 @@ class VM:
         boot = (['-machine', 'vmport=off', *(['-cpu', cpu] if cpu else ['-cpu', 'host']), '-kernel', LFS + '/boot/vmlinuz-privos',
                  *(['-initrd', ','.join(initrd)] if initrd else []),
                  '-append', 'root=PARTLABEL=PrivOS rw console=tty0 console=ttyS0 loglevel=4 ipv6.disable=1 ' + append_extra]
-                if direct else ['-machine', 'q35,vmport=off', '-cpu', cpu or 'max'])
+                if direct else ['-machine', 'q35,vmport=off' + (',smm=on' if firmware == 'secure' else ''), '-cpu', cpu or 'max'])
         # vmport=off: QEMU's emulated PC answers the VMware backdoor by default. The kernel then takes the mouse for a VMware one (driver
         # MOUSE_PS2_VMMOUSE: absolute pointer, right for VMware and for a QEMU window) and QEMU drops the RELATIVE moves that the monitor's
         # mouse_move sends (move_to/click_at below): the pointer would never move. A plain PS/2 mouse is what most real computers have.
-        if not direct and firmware == 'uefi':
+        if not direct and firmware in ('uefi', 'secure'):
             vars_copy = vars_file or os.path.join(outdir, 'OVMF_VARS.fd')
             if not (vars_file and os.path.exists(vars_file)):
                 with open(OVMF + '/OVMF_VARS.4m.fd', 'rb') as src, open(vars_copy, 'wb') as dst: dst.write(src.read())
-            boot += ['-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=' + OVMF + '/OVMF_CODE.4m.fd',
-                     '-drive', 'if=pflash,format=raw,unit=1,file=' + vars_copy]
+            boot += ['-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=' + OVMF + ('/OVMF_CODE.secboot.4m.fd' if firmware == 'secure' else '/OVMF_CODE.4m.fd'),
+                     '-drive', 'if=pflash,format=raw,unit=1,file=' + vars_copy, *(['-global', 'driver=cfi.pflash01,property=secure,value=on'] if firmware == 'secure' else [])]
+        self.tpm, self.chip = tpm, None
+        if tpm:
+            self.tpm_path = os.path.join(tempfile.mkdtemp(prefix='privos-tpm-'), 'sock')
+            atexit.register(shutil.rmtree, os.path.dirname(self.tpm_path), True)
+            boot += ['-chardev', 'socket,id=chrtpm,path=' + self.tpm_path, '-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-crb,tpmdev=tpm0']
         bi = ',bootindex=0' if bootindex else ''
         disk = {'virtio': ['-drive', 'file=%s,if=virtio,format=raw' % image],
                 'nvme': ['-drive', 'file=%s,if=none,id=d0,format=raw' % image, '-device', 'nvme,drive=d0,serial=privos0' + bi],
@@ -86,6 +92,13 @@ class VM:
         """Start QEMU and connect the monitor, without waiting for the serial login prompt."""
         if self.p and self.p.poll() is None: raise RuntimeError('this VM runs already (after a reset from inside: expect() the login)')
         if os.path.exists(self.mon_path): os.remove(self.mon_path)   # stale socket of a killed QEMU
+        if self.tpm:                                                 # (it ends with the QEMU that it belongs to)
+            os.makedirs(self.tpm, exist_ok=True)
+            self.chip = subprocess.Popen([os.environ.get('SWTPM', 'swtpm'), 'socket', '--tpm2', '--tpmstate', 'dir=' + self.tpm, '--ctrl', 'type=unixio,path=' + self.tpm_path, '--terminate'],
+                                         stdin=subprocess.DEVNULL)
+            for _ in range(100):
+                if os.path.exists(self.tpm_path): break
+                time.sleep(0.05)
         m, s = pty.openpty()
         self.p = subprocess.Popen(self.cmd, stdin=s, stdout=s, stderr=s, close_fds=True); os.close(s)
         self.m = m
@@ -101,6 +114,9 @@ class VM:
         except Exception: pass
         if self.p and self.p.poll() is None: self.p.kill()
         if self.p: self.p.wait()
+        if self.chip:
+            try: self.chip.wait(5)
+            except subprocess.TimeoutExpired: self.chip.kill()
 
     # ---- serielle Konsole
     def _read(self, t):

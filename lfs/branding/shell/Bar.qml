@@ -225,6 +225,24 @@ PanelWindow {
             B { text: Sys.memUsed + " MB"; color: Theme.sub }
         }
 
+        // an app sees the screen right now (Casting.qml): a click shows what it sees, and ends it
+        Item {
+            visible: Casting.active
+            implicitWidth: castRow.implicitWidth
+            implicitHeight: castRow.implicitHeight
+            RowLayout {
+                id: castRow
+                spacing: 6
+                B { text: Theme.iconCast; color: Theme.red }
+                B { text: Casting.who; color: Theme.red; elide: Text.ElideRight; Layout.maximumWidth: Theme.barFont * 16 }
+            }
+            MouseArea {
+                anchors { fill: parent; margins: -4 }
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Session.castOpen = !Session.castOpen
+            }
+        }
+
         // a program is recording with the microphone right now: red, so it is never a surprise (Settings > Sound)
         RowLayout {
             visible: Audio.micInUse

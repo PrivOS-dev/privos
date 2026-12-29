@@ -18,7 +18,8 @@ How the firewall knows the app: by the control group of the socket (the sets app
 user cannot leave its group. What keeps a program from pretending to be an app that may use the VPN: only the real privos-run is let in
 (/proc/PID/exe), the command must be `flatpak run ID` or the program that was noted when root's password was given (it and every folder around it
 belong to root; in front of it only what the system's own launcher entry has there), and privos-run then drops everything from the environment that
-could load other code. What does not: a Flatpak app is installed in the user's own folder, and so are the settings and add-ons of every app, and
+could load other code. An app may start parts of itself through Flatpak's portal (Spawn), as it likes: the portal looks itself which app it is that
+asks. What does not: a Flatpak app is installed in the user's own folder, and so are the settings and add-ons of every app, and
 whoever runs as the user can change them there. It would get the VPN's address, never the real one.
 
 vpn-net, which makes the rules, calls `apps-handler elements` (prints the apps of the list that run, for the same step in which the rules are loaded) and
@@ -30,6 +31,7 @@ sys.path.insert(0, '/usr/lib/privos')
 RUN = '/run/privos'
 CONF = '/etc/privos/apps.conf'
 STARTER = '/usr/bin/privos-run'
+PORTAL = '/usr/libexec/flatpak-portal'
 SLICE = 'privosapps.slice'
 CGROUP = '/sys/fs/cgroup'
 ENTRIES = '/usr/share/applications'
@@ -141,8 +143,17 @@ def note_program(app, given):
     raise Refuse('unknown-app')
 
 
-def is_the_app(app, argv, program):
-    """Is this the command of the app that root's password was given for?"""
+def started_by(pid):
+    """the program that has started a process (privos-run and the scripts before it take each other's place: it is still the same process)"""
+    m = re.search(r'(?m)^PPid:\s*(\d+)$', read('/proc/%d/status' % pid))
+    try:
+        return os.readlink('/proc/%s/exe' % m[1]) if m else ''
+    except OSError:
+        return ''
+
+
+def is_the_app(app, argv, program, portal=False):
+    """Is this the command of the app that root's password was given for? portal: Flatpak's portal starts it, a part of the app"""
     if program:
         env, cmd = take_apart(argv)
         try:
@@ -165,9 +176,9 @@ def is_the_app(app, argv, program):
     if len(argv) < 3 or argv[0] not in ('flatpak', '/usr/bin/flatpak', '/usr/lib/privos/bin/flatpak') or argv[1] != 'run':
         return False
     rest = argv[2:]
-    while rest and FLATPAK_OPTION.match(rest[0]):
+    while rest and (rest[0].startswith('-') if portal else FLATPAK_OPTION.match(rest[0])):
         rest = rest[1:]
-    return bool(rest) and rest[0] == app
+    return bool(rest) and (rest[0].split('/')[0] if portal else rest[0]) == app
 
 
 # ------------------------------------------------------------------------------------------------------- control groups and the firewall
@@ -272,7 +283,7 @@ def start(app, pid):
         except OSError:
             raise Refuse('failed')
         argv = argv[3:] if argv[2:3] == ['--'] else argv[2:]
-        if exe != STARTER or not is_the_app(app, argv, p[app]['program']):
+        if exe != STARTER or not is_the_app(app, argv, p[app]['program'], started_by(pid) == PORTAL):
             raise Refuse('other-program')
     sync(make_scope(pid, app))
     if net == 'vpn' and read(RUN + '/mode') != 'standalone':

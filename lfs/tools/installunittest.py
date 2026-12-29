@@ -84,7 +84,7 @@ def esp_tests(d):
     check(pi.scan_esp(os.path.join(d, 'esp7'), 'F') == [], 'a partition without EFI/ gives nothing')
     # what GRUB gets to see
     cfg = pi.extra_entries(pi.scan_esp(os.path.join(d, 'esp2'), 'BBBB-2222'))
-    check('menuentry "systemd-boot" {' in cfg and 'chainloader /EFI/systemd/systemd-bootx64.efi' in cfg and '--fs-uuid --set=root BBBB-2222' in cfg
+    check('menuentry "systemd-boot" --unrestricted {' in cfg and 'chainloader /EFI/systemd/systemd-bootx64.efi' in cfg and '--fs-uuid --set=root BBBB-2222' in cfg
           and 'insmod part_gpt' in cfg and 'insmod fat' in cfg and cfg.startswith('if [ "$grub_platform" = efi ]; then') and cfg.rstrip().endswith('fi'),
           'the menu entry chain-loads it from the right partition, on UEFI only')
     check(pi.extra_entries([]) == '', 'nothing found, nothing in the menu')

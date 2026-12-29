@@ -1,0 +1,72 @@
+PipeWire 1.6.12, changes made for PrivOS (MIT, like PipeWire itself). Used by F-050-pipewire-alsa.sh.
+1. src/pipewire/impl-client.c: the pictures of a shared screen are a node of the class "Video/Source", and an app from a sandbox that has a connection of its own to
+   PipeWire (Discord and OBS ask for one, for the sound) could look along while the screen was shared with another app. The session manager can take away the right to a
+   node, but only a moment after it is there. Now such a node does not exist for a program from a sandbox unless somebody gives it the right to exactly this one.
+   (The app that the user has chosen gets its pictures through the connection that the portal opens for it.)
+2. src/modules/module-protocol-pulse/server.c: a program that cannot be looked at (it has ended already, or it hides with PR_SET_DUMPABLE) counts as one from a sandbox, as
+   it does in PipeWire's own protocol. Before, an app got the rights of an ordinary program that way: the volume of all the others, for example.
+--- a/src/modules/module-protocol-pulse/server.c
++++ b/src/modules/module-protocol-pulse/server.c
+@@ -448,7 +448,9 @@
+ 			pw_log_warn("setsockopt(SO_PRIORITY) failed: %m");
+ #endif
+ 		pid = get_client_pid(client, client->source->fd);
+-		if (pid != 0 && pw_check_flatpak(pid, &app_id, &instance_id, &devices) == 1) {
++		/* PrivOS: a program that cannot be looked at (it has ended already, or it hides) counts
++		 * as one from a sandbox, as in module-access */
++		if (pid != 0 && pw_check_flatpak(pid, &app_id, &instance_id, &devices) != 0) {
+ 			/*
+ 			 * XXX: we should really use Portal client access here
+ 			 *
+--- a/src/pipewire/impl-client.c
++++ b/src/pipewire/impl-client.c
+@@ -94,11 +94,28 @@
+ 
+ /** \endcond */
+ 
++/* PrivOS: the pictures of a shared screen ("Video/Source") are for the app that the
++ * user has chosen: the portal gives its connection the right to exactly that node.
++ * For every other program from a sandbox such a node is not there, from its first
++ * moment on (the session manager can take a right away only a moment later). */
++static uint32_t default_permissions(struct pw_impl_client *client,
++		struct pw_global *global, uint32_t permissions)
++{
++	const char *str = pw_properties_get(global->properties, PW_KEY_MEDIA_CLASS);
++
++	if (str != NULL && spa_strstartswith(str, "Video/Source") &&
++	    pw_properties_get(client->properties, "pipewire.sec.flatpak") != NULL)
++		return 0;
++	return permissions;
++}
++
+ static uint32_t
+ client_permission_func(struct pw_global *global,
+ 		       struct pw_impl_client *client, void *data)
+ {
+ 	struct pw_permission *p = find_permission(client, global->id);
++	if (p->id == PW_ID_ANY)
++		return default_permissions(client, global, p->permissions);
+ 	return p->permissions;
+ }
+ 
+@@ -760,7 +777,9 @@
+ 				p = find_permission(client, global->id);
+ 				if (p->id != PW_ID_ANY)
+ 					continue;
+-				pw_global_update_permissions(global, client, old_perm, new_perm);
++				pw_global_update_permissions(global, client,
++						default_permissions(client, global, old_perm),
++						default_permissions(client, global, new_perm));
+ 			}
+ 			spa_list_cursor_end(cursor, link);
+ 		}
+@@ -779,7 +798,8 @@
+ 			}
+ 			if ((def = find_permission(client, PW_ID_ANY)) == NULL)
+ 				return -EIO;
+-			old_perm = p->permissions == PW_PERM_INVALID ? def->permissions : p->permissions;
++			old_perm = p->permissions == PW_PERM_INVALID ?
++				default_permissions(client, global, def->permissions) : p->permissions;
+ 			new_perm = permissions[i].permissions;
+ 
+ 			if (context->current_client == client)

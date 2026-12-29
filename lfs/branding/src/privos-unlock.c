@@ -1,4 +1,4 @@
-/* privos-unlock - opens the encrypted disk of PrivOS: with the key stick, the passphrase or the emergency code (docs/INSTALL.md, "The key stick")
+/* privos-unlock - opens the encrypted disk of PrivOS: with the key stick, the passphrase, the chip of the computer or the emergency code (docs/INSTALL.md, "The key stick")
  *
  *   privos-unlock [--lang de] DEVICE NAME    asks on the terminal it is started on and looks at every disk that is plugged in meanwhile, until
  *                                            /dev/mapper/NAME is there
@@ -8,6 +8,8 @@
  * {"type": "privos-key", "keyslots": ["0"], "kind": "stick"}:
  *   stick   the 64 random bytes of a key stick                both     these bytes with a passphrase behind them
  *   code    the emergency code, exactly as it is shown        phrase   a passphrase
+ *   chip    64 random bytes that the chip of this computer (TPM) gives out for the passphrase, with the passphrase behind them; "blob" in the token is
+ *           for the chip. The chip is asked by a program of its own, privos-tpm
  * A disk without such tokens is opened with a passphrase.
  *
  * On the stick a key is 96 bytes that look like noise, at the start of a block of 4 KiB: 16 bytes by which it is found (made of the number of the disk
@@ -22,10 +24,12 @@
 #include <fcntl.h>
 #include <json-c/json.h>
 #include <libcryptsetup.h>
+#include <sys/wait.h>
 #include <linux/kd.h>
 #include <linux/keyboard.h>
 #include <openssl/evp.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,24 +40,33 @@
 #include <unistd.h>
 
 enum { BLOCK = 4096, BLOCKS = 64, FIRST = 512 * 1024, SECOND = 768 * 1024, TAG = 16, KEY = 64, RECORD = TAG + KEY + 16, TYPED = 512, CODE = 24 };
-enum { STICK, BOTH, PHRASE, EMERGENCY, KINDS };
-static const char *const kinds[KINDS] = { "stick", "both", "phrase", "code" };
+enum { STICK, BOTH, PHRASE, CHIP, EMERGENCY, KINDS };
+static const char *const kinds[KINDS] = { "stick", "both", "phrase", "chip", "code" };
 static const char letters[] = "23456789bcdefghjknprstvx";       /* of the code: nothing that looks alike, nothing that keyboards have in different places */
 
-enum { LOOK, PLUG, NOSTICK, PASS, FOUND, ORCODE, WAIT, WRONG, OLD, DAMAGED, OPEN, TAB, TEXTS };
+enum { YES, TROUBLE, NONE, CHANGED, REFUSED, LOCKED, OTHER };    /* what privos-tpm says: its exit codes */
+
+enum { LOOK, PLUG, NOSTICK, PASS, FOUND, ORCODE, WAIT, WRONG, OLD, DAMAGED, OPEN, TAB, ONLYCODE, RENEW, NOCHIP, STARTS, CLEARED, PAUSE, TEXTS };
 static const char *const says[2][TEXTS] = {
     { "Looking for the key stick ...", "Plug in the key stick.", "No stick? Type the emergency code:", "Passphrase of the disk:", "Key stick found. Passphrase:",
       "or the emergency code", "One moment ...", "That does not open the disk.", "This stick does not open the disk any more.", "The key on this stick is damaged.",
-      "PrivOS starts ...", "Tab: show what you type" },
+      "PrivOS starts ...", "Tab: show what you type", "Type the emergency code:", "After that, renew the key of the chip in the settings.",
+      "The chip of this computer does not answer.", "This computer starts differently than when its chip was set up.", "This is another chip, or it was cleared.",
+      "Too many wrong tries: the chip takes a break. The emergency code works." },
     { "Suche den Schlüssel-Stick ...", "Steck den Schlüssel-Stick ein.", "Kein Stick? Tippe den Notfall-Code:", "Passphrase der Festplatte:", "Schlüssel-Stick gefunden. Passphrase:",
       "oder der Notfall-Code", "Einen Moment ...", "Damit geht die Festplatte nicht auf.", "Dieser Stick öffnet die Festplatte nicht mehr.", "Der Schlüssel auf diesem Stick ist beschädigt.",
-      "PrivOS startet ...", "Tab: zeigen, was du tippst" },
+      "PrivOS startet ...", "Tab: zeigen, was du tippst", "Tippe den Notfall-Code:", "Danach in den Einstellungen den Schlüssel des Chips erneuern.",
+      "Der Chip dieses Computers antwortet nicht.", "Dieser Computer startet anders als beim Einrichten des Chips.", "Das ist ein anderer Chip, oder er wurde gelöscht.",
+      "Zu oft falsch: Der Chip macht eine Pause. Der Notfall-Code geht." },
 };
 
 static struct crypt_device *cd;
 static const char *name, *root = "";
 static int lang, only_try, opened = -1;
 static unsigned slots[KINDS];                                   /* a bit for every slot that is opened this way */
+static char *blobs[32];                                         /* for the chip: what belongs to the slot */
+static int chip = NONE;                                         /* would it open the disk? */
+static double patience;                                         /* until then its driver may still be on the way */
 static uint8_t tags[2][TAG];
 static char error[200];                                         /* what the library has said last */
 
@@ -86,7 +99,7 @@ static void read_tokens(void)
 {
     for (int i = 0; i < crypt_token_max(CRYPT_LUKS2); ++i) {
         const char *text;
-        struct json_object *o, *type, *kind, *list;
+        struct json_object *o, *type, *kind, *list, *blob;
         if (crypt_token_json_get(cd, i, &text) < 0 || !(o = json_tokener_parse(text))) continue;
         if (json_object_object_get_ex(o, "type", &type) && json_object_is_type(type, json_type_string) && !strcmp(json_object_get_string(type), "privos-key") &&
             json_object_object_get_ex(o, "kind", &kind) && json_object_is_type(kind, json_type_string) &&
@@ -95,7 +108,12 @@ static void read_tokens(void)
                 if (!strcmp(json_object_get_string(kind), kinds[k]))
                     for (size_t j = 0; j < json_object_array_length(list); ++j) {
                         int s = json_object_get_int(json_object_array_get_idx(list, j));
-                        if (s >= 0 && s < 32) slots[k] |= 1u << s;
+                        if (s < 0 || s >= 32) continue;
+                        if (k == CHIP) {
+                            if (!json_object_object_get_ex(o, "blob", &blob) || !json_object_is_type(blob, json_type_string) || blobs[s]) continue;
+                            blobs[s] = strdup(json_object_get_string(blob));
+                        }
+                        slots[k] |= 1u << s;
                     }
         json_object_put(o);
     }
@@ -138,10 +156,87 @@ static const char *as_code(void)
     return n == CODE ? out : "";
 }
 
+/* ---------------------------------------------------------------------------------------------- the chip */
+/* privos-tpm check|open: out gets the secret, `error` what went wrong */
+static int ask_chip(const char *what, int slot, uint8_t out[KEY])
+{
+    int in[2], back[2], why[2], status = 0;
+    size_t got = 0;
+    ssize_t n;
+    *error = 0;
+    if (!blobs[slot] || pipe2(in, O_CLOEXEC)) return TROUBLE;
+    if (pipe2(back, O_CLOEXEC)) { close(in[0]); close(in[1]); return TROUBLE; }
+    if (pipe2(why, O_CLOEXEC)) { close(in[0]); close(in[1]); close(back[0]); close(back[1]); return TROUBLE; }
+    pid_t p = fork();
+    if (!p) {
+        if (dup2(in[0], 0) < 0 || dup2(back[1], 1) < 0 || dup2(why[1], 2) < 0) _exit(TROUBLE);
+        execlp("privos-tpm", "privos-tpm", what, blobs[slot], (char *)NULL);
+        _exit(TROUBLE);
+    }
+    close(in[0]);
+    close(back[1]);
+    close(why[1]);
+    if (p > 0 && out) {
+        if (write(in[1], typed, len) != (ssize_t)len) got = KEY + 1;        /* (it fits into the pipe) */
+        close(in[1]);
+        while (got < KEY && (n = read(back[0], out + got, KEY - got)) > 0) got += (size_t)n;
+    } else close(in[1]);
+    n = p > 0 ? read(why[0], error, sizeof error - 1) : 0;
+    error[n > 0 ? n : 0] = 0;
+    error[strcspn(error, "\n")] = 0;
+    close(back[0]);
+    close(why[0]);
+    if (p < 0 || waitpid(p, &status, 0) != p || !WIFEXITED(status)) return TROUBLE;
+    status = WEXITSTATUS(status);
+    return status > OTHER || (!status && out && got != KEY) ? TROUBLE : status;
+}
+
+/* would one of its keys open the disk? */
+static void look_at_chip(void)
+{
+    chip = NONE;
+    for (int s = 0; s < 32; ++s)
+        if (slots[CHIP] & 1u << s) {
+            int r = ask_chip("check", s, NULL);
+            if (r == YES || chip == NONE) chip = r;
+            if (r == YES) break;
+        }
+}
+
+static int try_chip(void)
+{
+    char both[KEY + TYPED];
+    int r = 0, said = NONE;
+    for (int s = 0; s < 32 && r < 1; ++s)
+        if (slots[CHIP] & 1u << s) {
+            int c;
+            while ((c = ask_chip("open", s, (uint8_t *)both)) == NONE && now() < patience) usleep(250000);
+            if (said == NONE || c == YES || c == REFUSED) said = c;
+            if (c != YES) continue;
+            memcpy(both + KEY, typed, len);
+            r = try_key(s, both, KEY + len);
+            explicit_bzero(both, sizeof both);
+        }
+    chip = said == REFUSED ? YES : said;
+    return r;
+}
+
+static const char *of_chip(void)
+{
+    return chip == NONE ? says[lang][NOCHIP] : chip == CHANGED ? says[lang][STARTS] : chip == OTHER ? says[lang][CLEARED] : chip == LOCKED ? says[lang][PAUSE] : chip != TROUBLE ? "" :
+           *error ? error : says[lang][NOCHIP];
+}
+
+/* does a passphrase open the disk (without a stick)? */
+static int phrase_counts(void)
+{
+    return slots[PHRASE] || (slots[CHIP] && (chip == YES || chip == LOCKED)) || (!slots[STICK] && !slots[BOTH] && !slots[CHIP]);
+}
+
 static int try_typed(void)
 {
     char both[KEY + TYPED];
-    int r = 0, none = !slots[STICK] && !slots[BOTH] && !slots[PHRASE] && !slots[EMERGENCY];
+    int r = 0, none = !slots[STICK] && !slots[BOTH] && !slots[PHRASE] && !slots[CHIP] && !slots[EMERGENCY];
     if (stick.kind == BOTH) {
         memcpy(both, stick.key, KEY);
         memcpy(both + KEY, typed, len);
@@ -150,9 +245,10 @@ static int try_typed(void)
     }
     if (r < 1 && *as_code() && slots[EMERGENCY]) r = try_kind(EMERGENCY, as_code(), strlen(as_code()));
     if (r < 1 && slots[PHRASE]) r = try_kind(PHRASE, typed, len);
+    if (r < 1 && slots[CHIP]) r = try_chip();                   /* (as late as this: the chip counts wrong ones) */
     if (r < 1 && none) r = try_key(CRYPT_ANY_SLOT, typed, len);
     if (r < 1 && !none) {                                       /* a slot that somebody has added with another tool */
-        unsigned known = slots[STICK] | slots[BOTH] | slots[PHRASE] | slots[EMERGENCY];
+        unsigned known = slots[STICK] | slots[BOTH] | slots[PHRASE] | slots[CHIP] | slots[EMERGENCY];
         for (int s = 0; s < 32 && r < 1; ++s) {
             crypt_keyslot_info i = crypt_keyslot_status(cd, s);
             if (!(known & 1u << s) && (i == CRYPT_SLOT_ACTIVE || i == CRYPT_SLOT_ACTIVE_LAST)) r = try_key(s, typed, len);
@@ -321,7 +417,7 @@ static int top(void)
     return rows / 2 - 4;
 }
 
-static int code_wanted(void) { return stick.kind < 0 && (slots[STICK] || slots[BOTH]) && !slots[PHRASE]; }
+static int code_wanted(void) { return stick.kind < 0 && !phrase_counts(); }
 
 static void draw_typed(void)
 {
@@ -377,9 +473,10 @@ static void draw(int main_line, int second)
 static void ask(int looking)
 {
     if (stick.kind == BOTH) draw(FOUND, slots[EMERGENCY] ? ORCODE : -1);
-    else if (!slots[STICK] && !slots[BOTH]) draw(PASS, slots[EMERGENCY] ? ORCODE : -1);
+    else if (!slots[STICK] && !slots[BOTH] && phrase_counts()) draw(PASS, slots[EMERGENCY] ? ORCODE : -1);
+    else if (!slots[STICK] && !slots[BOTH]) draw(ONLYCODE, RENEW);
     else if (looking) { draw(LOOK, -1); return; }
-    else if (slots[PHRASE]) draw(PASS, PLUG);
+    else if (phrase_counts()) draw(PASS, PLUG);
     else draw(PLUG, NOSTICK);
     draw_typed();
 }
@@ -441,24 +538,45 @@ static int run(const char *device)
     if (r) { fprintf(stderr, "privos-unlock: %s: %s\n", device, *error ? error : strerror(-r)); return 1; }
     read_tokens();
     make_tags();
+    signal(SIGPIPE, SIG_IGN);
     go_raw();
     double began = now();
-    int sticks = slots[STICK] || slots[BOTH], looking = sticks && !slots[PHRASE];
+    int sticks = slots[STICK] || slots[BOTH], looking, waiting = 0;
+    if (slots[CHIP]) {
+        patience = began + 10;
+        look_at_chip();
+        waiting = chip == NONE || chip == TROUBLE;
+        if (waiting) chip = YES;                                                                           /* (nobody has to wait before typing) */
+        else note = of_chip();
+    }
+    looking = sticks && !phrase_counts();
     ask(looking);
     for (;;) {
         if (deaf && !sticks) { fputs("privos-unlock: nobody can type a passphrase here\n", stderr); return 1; }
         struct pollfd p = { deaf ? -1 : 0, POLLIN, 0 };
-        int got = poll(&p, 1, sticks ? 250 : -1);
+        int got = poll(&p, 1, sticks || waiting ? 250 : -1);
         if (got > 0 && p.revents & (POLLHUP | POLLERR | POLLNVAL) && !(p.revents & POLLIN)) deaf = 1;
         if (deaf) got = 0;
         if (got > 0 && looking) { looking = 0; ask(0); }                                                   /* whoever types wants to see it */
+        if (waiting) {
+            look_at_chip();
+            waiting = (chip == NONE || chip == TROUBLE) && now() < patience;
+            if (waiting) chip = YES;
+            else if (chip != YES) {
+                note = of_chip();
+                if (!phrase_counts()) forget_typed();                                                      /* (the code is shown while it is typed, a passphrase is not) */
+                ask(looking);
+            }
+        }
         if (got > 0 && keys() && len) {
+            int was = chip, code = !!*as_code();
             note = "";
             draw(WAIT, -1);
             r = try_typed();
-            if (r == 1) return done(stick.kind == BOTH && slots[BOTH] & 1u << opened ? "both" : slots[EMERGENCY] & 1u << opened ? "code" : "phrase");
+            if (r == 1) return done(stick.kind == BOTH && slots[BOTH] & 1u << opened ? "both" : slots[EMERGENCY] & 1u << opened ? "code" : slots[CHIP] & 1u << opened ? "chip" : "phrase");
             forget_typed();
-            note = r < 0 && *error ? error : says[lang][WRONG];
+            note = r < 0 && *error ? error : slots[CHIP] && !code && (chip == LOCKED || chip != was) && *of_chip() ? of_chip() : says[lang][WRONG];
+            waiting = 0;
             tcflush(0, TCIFLUSH);
             ask(0);
         }

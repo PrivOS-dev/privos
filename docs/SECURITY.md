@@ -50,7 +50,10 @@ PrivOS tries to make this true:
   chat app that is exploited then cannot read `~/.ssh` or talk to the root helper sockets. It restricts the program and what it
   starts, nothing else, and only for programs started through it or through a launcher entry that was set up for it (`docs/BOX.md`).
 - The *Private* session keeps its home directory, `/tmp` and `/var/tmp` in RAM and erases them when you leave it.
-- The disk can be encrypted (LUKS2) by the installer: with a passphrase, with a USB stick as the key, or with both ([INSTALL.md](INSTALL.md)).
+- The disk can be encrypted (LUKS2) by the installer: with a passphrase, with a USB stick as the key, or with both ([INSTALL.md](INSTALL.md)). The chip of the
+  computer (TPM 2.0) can hold a part of the key.
+- With Secure Boot, turned on in the settings, the computer starts only what your PrivOS has signed, with keys that it has made itself.
+- An app sees the screen only when you have shared it, and only for as long as the red sign in the bar is there (*Sharing the screen*, below).
 
 What it does **not** do:
 
@@ -62,8 +65,8 @@ What it does **not** do:
 - The browser is Zen (built on Firefox), **not the Tor Browser** (see *The web browser*): its traffic goes through Tor, but it does not make you look
   like other Tor users, and it does not put each site on a circuit of its own. A program that you run can identify you by what it
   sends (a name, an account, a fingerprint) whatever network it uses.
-- **Secure Boot is not supported**: the boot loader is not signed. Whoever can touch the computer can change what it starts; with disk
-  encryption the data stay unreadable, but the boot files are not protected against that ("evil maid").
+- **Secure Boot is off until you turn it on.** Without it whoever can touch the computer can change what it starts; with disk
+  encryption the data stay unreadable, but the boot files are not protected against that ("evil maid"). What it does not do is below.
 - The screen lock asks for your account password but is no protection against someone with physical access to a computer that is
   switched on, or against attacks on the hardware, the firmware or the processor.
 - The source archives that go into a build are checked against checksums, but their GPG signatures are **not** verified yet (the
@@ -290,6 +293,14 @@ This is the one thing that PrivOS asks the internet for without being told each 
 - **The vault** ([FILES.md](FILES.md)) holds logins, 2FA codes and notes in the same encryption as the files. `Super+P` types a login into the window in front,
   through a virtual keyboard (`privos-type`) and not through the clipboard. PrivOS sees only the *title* of a window, and a website chooses its title: **you** have to look at the
   address. Any program that runs as you, outside a sandbox, could ask an *open* vault for its content, as it could read any other file of yours; a locked vault gives nothing.
+- **The sockets of other programs.** Every app with internet shares the network of the computer, and in Linux that would include the *abstract* sockets of all programs outside (the ones without a
+  file). The terminal has such a socket and opens a window with any command for the same user. PrivOS builds bubblewrap, which makes the sandboxes, with a Landlock rule that keeps an app to its own ones
+  (`lfs/stage3/bubblewrap-0.13.1-privos.patch`). The socket of the session bus is in the folder of the session and not in `/tmp`, which an app may ask for. `lfs/tools/portaltest.py` has an app that looks for
+  both.
+- **What you type** goes only to the window in front. The device files of the keyboard and the mouse, which would give a program every key, also the password of the lock screen, belong to root alone:
+  not even an app that is allowed "all devices" can listen there. Game controllers can be read by every program of yours (`lfs/stage2/40-session.sh`). And no program of the desktop belongs to the text
+  console that the desktop was started from: such a program could switch the keyboard of the console on again and read along there, even from inside a sandbox
+  (`lfs/branding/src/privos-session.c`). `lfs/tools/hardentest.py` tries both ways.
 - **The app lock** hides windows from somebody who sits down at your computer. It encrypts nothing and stops no program ([DESKTOP.md](DESKTOP.md)).
 
 ## Doors that you open: photos from the phone, files over Tor
@@ -309,5 +320,42 @@ changed later. It is **not a security boundary**: a program that looks for it fi
 
 The key on a stick is 96 random bytes in the gap before its first partition, and the disk has a LUKS2 key slot for it (with a passphrase in addition, if you
 chose that). It can be copied like any file by whoever has the stick for a minute. The emergency code is a passphrase of its own, made of 24 random characters (about 110 bits). The
-program that asks at the start (`privos-unlock`) is in `/boot`, which is not encrypted and not signed: somebody who has the computer could put another one there, which
+program that asks at the start (`privos-unlock`) is in `/boot`, which is not encrypted: without Secure Boot somebody who has the computer could put another one there, which
 writes down what you type ("evil maid"). Settings that change the key slots need root's password **and** something that opens the disk now.
+
+**The chip of the computer** (TPM 2.0, `branding/src/privos-tpm.c`) keeps 64 random bytes. It gives them out when register 7, in which the UEFI writes down the state and the keys of
+Secure Boot, is as it was, and when the right passphrase comes with it; it gets only what scrypt makes of the passphrase (128 MiB, about a third of a second). Wrong ones count,
+and the chip stops answering for a while. The key slot is opened by these bytes with the passphrase behind them (Argon2id), so a chip that somebody has broken into leaves
+the passphrase, as strong as without a chip. The talk with the chip is encrypted and signed with a salted session, against somebody who listens on its wires. Not covered: somebody who can
+put their own hardware between the chip and the processor *and* change the header of the disk, and wait for you to type; a chip whose lockout password nobody has set (PrivOS does
+not set it, other systems on the computer may need it), where the count can be taken back with direct access to the chip.
+
+## Secure Boot
+
+The keys are made on the computer (RSA-2048 for the UEFI, RSA-3072 for the boot loader) and lie in `/var/lib/privos/secureboot`, for root only. **Whoever is root can sign everything**: Secure Boot
+protects the switched-off computer, not a running one from root. GRUB is one signed file with a built-in first menu that switches the check of signatures on; its command line and the editing of
+entries are switched off inside of that file (`--disable-cli`). It accepts a file only with a signature of the second key next to it. One file has none, because GRUB writes to it itself: `grubenv`, of which only the
+choice between the entries is taken. PrivOS never signs a file only because it lies in `/boot`: the programs that write there (`privos-update`, `privos-mkinitramfs`) sign what they have just made;
+everything else is signed when you turn Secure Boot on, or when you call `privos-secureboot sign`. A menu that it has not signed is not what the next change starts from.
+
+The kernel has no signature that the UEFI knows. With one it could be started *without* GRUB by whoever has the computer, with any first program and any command line; the UEFI refuses it now, and GRUB
+starts it itself after the check. The first program in turn starts only the disk that belongs to it: the signed GRUB holds the SHA-256 of a secret that lies on the encrypted disk. Somebody could otherwise put
+in a disk of their own, with the same names and a passphrase or a key stick that they know, and a system on it could imitate the question for your passphrase.
+
+A patch for GRUB (`lfs/stage3/grub-2.14-privos.patch`) does this, leaves the boot loader of another system to the check of the UEFI, and keeps a kernel from starting alone when its initramfs was refused. Not covered: old signed files that somebody puts back (there is
+no counter), programs signed by the manufacturer's certificates as long as you keep those, mistakes in the firmware or in GRUB itself (whoever finds one there can get around everything), and
+boards that do not enforce what they say. `lfs/tools/secureboottest.py` tries all the ways in that are described here in a VM.
+
+## Sharing the screen
+
+An app from Flathub cannot film the screen by itself: the compositor hides its interfaces for that from everything in a Flatpak sandbox. The app asks the portal, PrivOS shows a question with the screens and windows, and nothing is
+chosen in advance. While something is shared, a red sign with the name of the app is in the bar, and *Stop sharing* ends it. What the others never see: notifications, the question itself, the open vault, and anything at all while the screen
+is locked. If the shell of PrivOS, which draws that sign, is gone for ten seconds, the sharing ends. Every sharing needs the question again; there is no "always allow".
+
+The pictures go through PipeWire, the sound server, and some apps have a connection of their own to it (`--filesystem=xdg-run/pipewire-0`, as Discord and OBS ask for it). Such an app does not find the picture source that belongs to another
+one, whatever it calls itself. PrivOS builds PipeWire so that it knows which programs come from a sandbox, and counts one that it cannot look at as such, too. These may play and record, but change nothing that is not their own, and they cannot make the server do
+something for them (a connection to the network, for example: it would not be one of the app, and "No internet" would not hold for it). `lfs/stage2/89-audio.sh` and `lfs/stage3/pipewire-1.6.12-privos.patch` do this, and `lfs/tools/casttest.py`
+has an app that tries it all.
+
+The limits: a program that is **not** a Flatpak app (one that you build or install yourself, also one in a `privos-box` with the Wayland socket) can ask the compositor directly, without a question and without the sign. Sound is a matter of its own: an app that may use the
+sound at all (`--socket=pulseaudio`) hears what the computer plays, without a question.

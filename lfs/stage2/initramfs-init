@@ -12,6 +12,7 @@
 #   rd.keymap=NAME  rd.lang=en|de                      the keyboard layout and the language for the question that opens it
 #   privos.build=NUMBER                                the version whose /usr and /etc are used (privos-update)
 #   rd.shell   open a shell before mounting the root     rd.debug   trace this script
+#   privos.locked=SHA256   started by the signed GRUB (Secure Boot): no shell here, whatever goes wrong, and only the disk with the right secret is started
 
 export PATH=/usr/bin:/usr/sbin
 mount -t proc -o nosuid,noexec,nodev proc /proc
@@ -23,7 +24,7 @@ mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 unset root rootfstype rootflags init
 
 root=; rootfstype=; rootflags=; rootdelay=30; init=/sbin/init; mode=ro
-luks_uuid=; luks_name=privos-root; keymap=; lang=en; want_shell=0; build=
+luks_uuid=; luks_name=privos-root; keymap=; lang=en; want_shell=0; build=; locked=0; secret=
 for w in $(cat /proc/cmdline); do
   case $w in
     root=*)        root=${w#root=} ;;
@@ -39,12 +40,20 @@ for w in $(cat /proc/cmdline); do
     rd.lang=*)      lang=${w#rd.lang=} ;;
     privos.build=*) build=${w#privos.build=} ;;
     rd.shell)      want_shell=1 ;;
+    privos.locked=*) locked=1; secret=${w#privos.locked=} ;;
     rd.debug)      set -x ;;
   esac
 done
 case $rootdelay in ''|*[!0-9]*) rootdelay=30 ;; esac
 
 rescue() {   # a shell on the console; leaving it tries again
+  if [ $locked = 1 ]; then      # with Secure Boot nobody gets one without the key of the disk: who is in here could imitate the question for the passphrase
+    echo
+    echo "PrivOS: $*"
+    echo "  Enter: try again.   Ctrl+Alt+Del: restart."
+    read -r _ </dev/console || sleep 5
+    return
+  fi
   echo
   echo "PrivOS initramfs: $*"
   echo "  disks the kernel sees:"; sed 's/^/    /' /proc/partitions
@@ -89,6 +98,12 @@ startable() {
   [ -x "/newroot$init" ]
 }
 
+# With Secure Boot: is this the disk that belongs to this start? Another one can have the same names, and a passphrase or a stick of somebody else that opens it;
+# what is on it would run here and could imitate the question for the right passphrase. The secret is on the real one (branding/secureboot, mark()).
+right_disk() {
+  [ $locked = 0 ] || [ "$(sha256sum 2>/dev/null </newroot/var/lib/privos/secureboot/disk)" = "$secret  -" ]
+}
+
 [ -z "$root" ] && rescue "no root= on the kernel command line"
 coldplug
 case $keymap in
@@ -98,7 +113,7 @@ esac
 [ $want_shell = 1 ] && rescue "rd.shell was given"
 
 while :; do
-  startable && break                        # already mounted (by hand, from the rescue shell)
+  right_disk && startable && break          # already mounted (by hand, from the rescue shell)
   dev=
   if [ -n "$luks_uuid" ]; then
     if ! command -v cryptsetup >/dev/null; then
@@ -121,6 +136,11 @@ while :; do
     dev=$(wait_dev "$root") || { rescue "root device $root not found after ${rootdelay}s"; continue; }
   fi
   if mount ${rootfstype:+-t "$rootfstype"} -o "$mode${rootflags:+,$rootflags}" "$dev" /newroot; then
+    if ! right_disk; then
+      umount /newroot 2>/dev/null
+      [ -n "$luks_uuid" ] && cryptsetup close "$luks_name" 2>/dev/null
+      rescue "This is not the disk that belongs to this start, somebody may have exchanged it."; continue
+    fi
     startable && break
     umount /newroot 2>/dev/null
     rescue "$dev has no $init"
@@ -132,4 +152,4 @@ done
 # /proc /sys /dev /run are moved over by switch_root
 exec switch_root /newroot "$init"
 rescue "switch_root failed"
-exec bash
+[ $locked = 1 ] || exec bash

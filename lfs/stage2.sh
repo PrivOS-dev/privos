@@ -43,7 +43,7 @@ case "${1:-}" in
     check_nft
     for s in 70-growfs 72-i18n; do ns /usr/bin/bash /recipes/stage2/$s.sh; done
     if [ -e "$LFS/usr/bin/Hyprland" ]; then ns /usr/bin/bash /recipes/stage2/40-session.sh; fi
-    for s in 74-hardening 76-zram 78-tools 79-power 80-terminal 81-apps 82-start 83-gateway 84-private 85-install 86-hwtools 87-gfxwatch 88-laptop 89-audio 90-wifi 91-clock 94-box 94-vpn 92-pkg 93-browser 96-flatpak 95-timesync 97-files 97-portal 97-share 97-update 97-spoof 97-keystick 97-zenup 97-memguard; do ns /usr/bin/bash /recipes/stage2/$s.sh; done
+    for s in 74-hardening 76-zram 78-tools 79-power 80-terminal 81-apps 82-start 83-gateway 84-private 85-install 86-hwtools 87-gfxwatch 88-laptop 89-audio 90-wifi 91-clock 94-box 94-vpn 92-pkg 93-browser 96-flatpak 95-timesync 97-files 97-portal 97-share 97-update 97-spoof 97-keystick 97-zenup 97-memguard 97-secureboot; do ns /usr/bin/bash /recipes/stage2/$s.sh; done
     # the very last step: what the build PC left in the tree (its name, its kernel release) is replaced; the runner passes both because the
     # chroot has a host name of its own and cannot see them (the step fails, and with it the build, when something is still there)
     ns /usr/bin/env BUILD_PC_NAME="$(uname -n)" BUILD_PC_KERNEL="$(uname -r)" /usr/bin/bash /recipes/stage2/98-neutral.sh ;;

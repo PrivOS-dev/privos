@@ -61,6 +61,10 @@ HOST = [
     ('zenuptest-host', ['zenuptest.py', '--host']),                                       # new versions of the browser: GitHub, the download, the exchange
     ('newappsflow', ['shellpreview.py', '{out}', '--scenario', 'newapps-flow']),           # new browsers and apps by themselves: the card in the settings
     ('keystickflow-old', ['shellpreview.py', '{out}', '--scenario', 'keystick-flow-old']), # ... on a disk that only a passphrase opens
+    ('keystickflow-chip', ['shellpreview.py', '{out}', '--scenario', 'keystick-flow-chip']), # ... with the chip of the computer
+    ('chiptest-host', ['chiptest.py']),                             # the chip of the computer: the program that talks to it, against a chip made of software (needs swtpm)
+    ('secureboottest-host', ['secureboottest.py']),                 # Secure Boot: keys, signatures, power cuts, against a made-up UEFI
+    ('securebootflow', ['shellpreview.py', '{out}', '--scenario', 'secureboot-flow']),       # ... its card in the settings
     ('gen-licenses', ['gen-licenses.py', '--check']),
     ('sitecheck', ['sitecheck.py']),
     ('release-check', ['release.py', 'check']),
@@ -90,6 +94,8 @@ VM = [                 # the long ones first: with two lanes they fill the time 
     ('appnettest', True, 30, ['appnettest.py', '{img}', '{out}']),       # Tor, the VPN or nothing, app by app, on the real system; the net watcher
     ('keeptest', True, 40, ['keeptest.py', '{img}', '{out}']),           # passwords typed into a real window, a QR code read from the screen
     ('portaltest', True, 40, ['portaltest.py', '{img}', '{out}']),       # an app in a sandbox gets a file and opens a link
+    ('casttest', True, 30, ['casttest.py', '{img}', '{out}']),           # an app shows the screen to others: what it sees, what stays black, the sound, how it ends
+    ('casttest-card', True, 20, ['casttest.py', '{img}', '{out}', '--card']),   # ... on a graphics card that draws: the pictures come out of its memory
     ('sharetest', True, 40, ['sharetest.py', '{img}', '{out}']),         # photos from the phone, files over Tor: the windows, the hole in the firewall, the box
     ('extrastest', True, 40, ['extrastest.py', '{img}', '{out}']),       # the app lock, screenshots, music, the night light: with real keys and a real mouse
     ('boxtest-vm', True, 25, ['boxtest.py', '{img}', '{out}']),
@@ -108,6 +114,8 @@ VM = [                 # the long ones first: with two lanes they fill the time 
     ('spooftest', True, 30, ['spooftest.py', '{img}', '{out}']),         # Hardware Spoof in a VM with invented hardware: what every way of asking answers
     ('zenuptest', True, 25, ['zenuptest.py', '{img}', '{out}']),         # a newer browser without a new image: found, loaded, tried, exchanged, and back; GitHub is a stand-in
     ('keysticktest', False, 20, ['keysticktest.py', '{img}', '{out}']),  # a USB stick as the key of the disk: installed, started with and without it, spare and lost sticks
+    ('secureboottest', False, 70, ['secureboottest.py', '{img}', '{out}']),   # Secure Boot in a UEFI that enforces it: turned on, everything that must not start, an update, off again
+    ('chiptest', False, 60, ['chiptest.py', '{img}', '{out}']),          # the chip as a key of the disk: another computer, another chip, too many tries, Secure Boot, an update (needs swtpm)
 ]
 
 lock = threading.Lock()

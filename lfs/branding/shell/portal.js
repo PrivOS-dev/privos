@@ -11,11 +11,22 @@ function choices(a) {
         .map(c => [text(c[0]), text(c[1]).substring(0, 200), c[2].map(o => [text(o[0]), text(o[1]).substring(0, 80)]), text(c[3])]);
 }
 
+// an app wants to see a screen or a window ("cast"), or it does so now ("casting"): from xdg-desktop-portal-hyprland
+function cast(o) {
+    if (o.kind === "casting") return { kind: "casting", app: text(o.app), what: o.what === "window" ? "window" : "screen", name: text(o.name).substring(0, 200) };
+    const types = typeof o.types === "number" ? o.types : 1;               // 1: screens, 2: windows
+    return { kind: "cast", app: text(o.app), choices: [],
+             screens: (types & 1) && Array.isArray(o.screens) ? o.screens.map(text).filter(n => n !== "") : [],
+             windows: (types & 2) && Array.isArray(o.windows) ? o.windows.filter(w => w !== null && typeof w === "object" && /^\d+$/.test(w.id))
+                 .map(w => ({ id: w.id, address: text(w.address), app: text(w["class"]).substring(0, 100), title: text(w.title).substring(0, 200) })) : [] };
+}
+
 // a line of the socket -> the question, or null
 function read(line) {
     let o;
     try { o = JSON.parse(line); } catch (e) { return null; }
-    if (o === null || typeof o !== "object" || !["open", "save", "files", "app", "access"].includes(o.kind)) return null;
+    if (o === null || typeof o !== "object" || !["open", "save", "files", "app", "access", "cast", "casting"].includes(o.kind)) return null;
+    if (o.kind.startsWith("cast")) return cast(o);
     const q = { kind: o.kind, app: text(o.app), title: text(o.title).substring(0, 300), choices: choices(o.choices), label: label(o.accept_label) };
     if (o.kind === "app") {
         q.apps = (Array.isArray(o.apps) ? o.apps : []).map(a => text(a).replace(/\.desktop$/, "")).filter(a => a !== "");

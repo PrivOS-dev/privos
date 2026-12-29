@@ -12,6 +12,10 @@ install -m755 $B/handler.py /usr/lib/privos/apps-handler
 install -m644 $B/watch.py   /usr/lib/privos/apps_watch.py
 install -m755 $B/client.py  /usr/bin/privos-net
 install -D -m755 /recipes/branding/flatpak/run /usr/lib/privos/bin/flatpak
+# A part that an app starts through Flatpak's portal (Spawn) belongs to the app, too: without this it would run outside its group, and "no internet" would not hold for it.
+portal=/usr/share/dbus-1/services/org.freedesktop.portal.Flatpak.service
+sed -i 's|^Exec=.*|Exec=/usr/bin/env FLATPAK=/usr/lib/privos/bin/flatpak /usr/libexec/flatpak-portal|' $portal
+grep -q '^Exec=/usr/bin/env FLATPAK=/usr/lib/privos/bin/flatpak ' $portal && test -x /usr/libexec/flatpak-portal
 if [ ! -e /etc/privos/apps.conf ]; then
   printf '# What the apps of the desktop may do in the network (Settings > Apps, the net watcher, privos-net). Not listed: through Tor.\n' > /etc/privos/apps.conf
   chmod 644 /etc/privos/apps.conf

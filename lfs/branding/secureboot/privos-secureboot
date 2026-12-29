@@ -1,0 +1,161 @@
+#!/usr/bin/python3 -I
+"""privos-secureboot: Secure Boot with keys that this computer has made itself (docs/INSTALL.md, "Secure Boot"). The same is in Settings > Privacy and security.
+
+    privos-secureboot                     how it stands
+    privos-secureboot on [--only-mine]    makes the keys, signs the files of the start and gives the certificates to the UEFI, which has to be in setup mode
+        --only-mine                       without the certificates of the manufacturer: Windows and some graphics cards do not start then
+    privos-secureboot off                 the plain boot loader again, and the UEFI back into setup mode
+    privos-secureboot menu                restarts the computer, into the menu of the UEFI
+    privos-secureboot renew               builds the signed boot loader again, after an update has brought a newer one
+    privos-secureboot sign                signs the files in /boot as they are now: only after you have changed one of them yourself
+    privos-secureboot sign-program FILE   signs the boot loader of another system on this computer, so that the UEFI starts it, too. What it starts without a check, everybody
+                                          who has this computer can start then"""
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+
+for _d in ('/usr/lib/privos/secureboot', os.path.dirname(os.path.realpath(__file__))):
+    if os.path.exists(_d + '/secureboot.py'):
+        sys.path.insert(0, _d)
+        break
+import secureboot as sb
+
+
+def alone(what, *args, **kw):
+    """one at a time, and never while an update writes to /boot"""
+    with open(sb.ROOT + '/run/privos-update.lock', 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise sb.Trouble('busy', 'privos-update is running')
+        return what(*args, **kw)
+
+
+def renew():
+    if not sb.made():
+        raise sb.Trouble('failed', 'there are no keys: Secure Boot was never turned on here')
+    sb.loader()
+
+
+def restart():
+    sb.to_the_menu()
+    subprocess.run(['systemctl', '--no-block', 'reboot'], stdin=subprocess.DEVNULL)
+
+
+# ------------------------------------------------------------------------------------------------ the settings
+def answer(req, me):
+    what = req.get('do')
+    if what == 'state':
+        return {'ok': True} | sb.state()
+    if what == 'menu':                                                 # (whoever sits here can restart the computer anyway)
+        restart()
+        return {'ok': True} | sb.state()
+    if what not in ('on', 'off', 'renew'):
+        return {'ok': False, 'error': 'what'}
+    if 'password' in req or not me['open']:
+        sys.path.insert(0, sb.ROOT + '/usr/lib/privos')
+        import rootpw
+        try:
+            rootpw.check(req.get('password'))
+        except rootpw.Wrong as e:
+            return {'ok': False, 'error': str(e)}
+        me['open'] = True
+    if what == 'on':
+        alone(sb.turn_on, req.get('foreign') is not False)
+    else:
+        alone(sb.turn_off if what == 'off' else renew)
+    return {'ok': True} | sb.state()
+
+
+def session():
+    """one window of the settings: a line of JSON in, a line of JSON out"""
+    signal.alarm(3600)
+    me = {'open': False}                                               # root's password was right, in this connection
+    for line in sys.stdin.buffer:
+        try:
+            req = json.loads(line)
+            ans = answer(req, me) if isinstance(req, dict) else {'ok': False, 'error': 'what'}
+        except ValueError:
+            ans = {'ok': False, 'error': 'what'}
+        except (sb.Trouble, OSError) as e:
+            print('privos-secureboot: %s' % e, file=sys.stderr)        # (the journal)
+            ans = {'ok': False, 'error': e.what if isinstance(e, sb.Trouble) else 'failed'}
+        print(json.dumps(ans | {'unlocked': me['open']}), flush=True)
+
+
+# ------------------------------------------------------------------------------------------------ the terminal
+def status():
+    s = sb.state()
+    if not s['uefi']:
+        return 'Not possible here: this computer was not started by a 64-bit UEFI.'
+    if s['on'] and s['mine'] and s['signed']:
+        text = 'Secure Boot is on, with the keys of this computer.'
+    elif s['mine'] and s['signed'] and s['fresh']:
+        text = 'The UEFI has the keys. Secure Boot counts from the next start on.'
+    elif s['mine'] and s['signed']:
+        text = 'The UEFI has the keys of this computer, but Secure Boot is switched off in its menu.'
+    elif s['setup']:
+        text = 'Secure Boot is off. The UEFI is in setup mode and takes keys now: privos-secureboot on'
+    else:
+        text = ('Secure Boot is %s, with keys that are not from here. To use your own: put the UEFI into setup mode (in its menu: "Reset to Setup Mode", "Clear Secure Boot keys"),\n'
+                'then: privos-secureboot on' % ('on' if s['on'] else 'off'))
+    for name in s['unsigned']:
+        text += '\n* /boot/%s has no valid signature: the boot loader refuses it' % name
+    if s['made'] and s['signed'] and s['old']:
+        text += '\n* This PrivOS has a newer boot loader: privos-secureboot renew'
+    if not s['encrypted']:
+        text += '\n* The disk is not encrypted: whoever gets hold of it can read the keys, too.'
+    return text
+
+
+def main(a):
+    if a in ([], ['status']):
+        if os.geteuid() and not sb.ROOT:
+            raise sb.Trouble('root', 'only root can see this: su -')
+        print(status())
+        return 0
+    if a[0] in ('-h', '--help', 'help'):
+        print(__doc__)
+        return 0
+    if os.geteuid() and not sb.ROOT:
+        raise sb.Trouble('root', 'only root can do this: su -')
+    if a == ['session']:
+        session()
+    elif a in (['on'], ['on', '--only-mine']):
+        alone(sb.turn_on, len(a) == 1)
+        print('The UEFI has the keys. Restart the computer: from then on it starts only what was signed here.')
+    elif a == ['off']:
+        alone(sb.turn_off)
+        print('The plain boot loader is back, and the keys are gone.')
+    elif a == ['renew']:
+        alone(renew)
+        print('The signed boot loader was built again.')
+    elif a == ['menu']:
+        restart()
+    elif a == ['sign'] or a[0] == 'sign' and len(a) == 2 and a[1] == '--quiet':
+        if sb.made():
+            done = alone(sb.sign)
+            print('Signed: ' + (', '.join(done) or 'nothing, everything has its signature'))
+        elif len(a) == 1:
+            raise sb.Trouble('failed', 'there are no keys: Secure Boot was never turned on here')
+    elif a[0] == 'sign-program' and len(a) == 2:
+        if not sb.made():
+            raise sb.Trouble('failed', 'there are no keys: Secure Boot was never turned on here')
+        if sb.read(a[1])[:2] != b'MZ':
+            raise sb.Trouble('failed', '%s is not a program for the UEFI' % a[1])
+        sb.sign_program(a[1])
+        print('Signed: ' + a[1])
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (sb.Trouble, OSError) as e:
+        sys.exit('privos-secureboot: %s' % e)
