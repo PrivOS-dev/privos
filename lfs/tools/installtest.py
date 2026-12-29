@@ -3,6 +3,9 @@
 
     python3 -I tools/installtest.py IMAGE OUTDIR [scenario ...]
 
+IMAGE may be the ISO (its name ends in .iso): the live system then starts from a DVD drive, or, with IT_STICK=1, from a USB stick, and installs with what is on
+the ISO (with an image, the installer of the source tree is put into the live system first). What is on the disk afterwards must be PrivOS as the ISO holds it.
+
 scenarios (default: all):
   bios-crypt    live: SeaBIOS, target: blank virtio disk, "erase the disk" with an encrypted root: the initramfs asks for the passphrase
                 (a wrong one first), the system comes up on /dev/mapper/privos-root, and nothing written afterwards is readable on the disk
@@ -31,6 +34,7 @@ their order. In uefi-free another system's entry is first before the installatio
 The target is always a sparse file next to the image copy; the network card cannot reach outside (restrict=on).
 Needs on the host: sfdisk, mkfs.vfat, mtools, QEMU/OVMF (as the other tests). While dosfstools is not part of the image,
 the host's mkfs.fat is put into the live VM (SHIM_MKFS). IT_KEEP=1 keeps the disks of a run."""
+import concurrent.futures
 import hashlib
 import io
 import json
@@ -40,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -177,13 +182,18 @@ def prep_manual_dos(img, outdir):
 
 
 # ------------------------------------------------------------------------------------------------ the VM side
-def payload(path, plan):
+def payload(path, plan, own=True, more=()):
+    """what goes into the live system: the plan, more files {name: bytes}, and (own) the installer as it is in the source tree"""
     with tarfile.open(path, 'w') as t:
         def add(name, data, mode=0o644):
             ti = tarfile.TarInfo(name)
             ti.size, ti.mode, ti.mtime, ti.uname, ti.gname = len(data), mode, int(time.time()), 'root', 'root'
             t.addfile(ti, io.BytesIO(data))
         add('root/plan.json', json.dumps(plan).encode())
+        for name, data in dict(more).items():
+            add(name, data)
+        if not own:
+            return
         add('usr/lib/privos/install/privos_install.py', open(ROOT + '/branding/install/privos_install.py', 'rb').read())
         add('usr/lib/privos/keystick/stick.py', open(ROOT + '/branding/keystick/stick.py', 'rb').read())
         add('usr/lib/privos/install/grub.cfg.in', open(ROOT + '/branding/install/grub.cfg.in', 'rb').read())
@@ -362,6 +372,22 @@ def run_install(box):
     return any('"event": "done"' in l for l in lines), lines, round(time.time() - t0)
 
 
+def usr_sums(iso):
+    """a list for `sha256sum -c`: every file below /usr of the PrivOS on the ISO (without what Python writes for itself)"""
+    with tempfile.TemporaryDirectory(prefix='tmp-usrsums-', dir=os.path.dirname(iso)) as d:
+        sh_host('xorriso', '-osirrox', 'on', '-indev', iso, '-extract', '/privos/system.squashfs', d + '/s')
+        sh_host('unsquashfs', '-q', '-n', '-no-xattrs', '-d', d + '/x', d + '/s', 'usr')
+        sh_host('chmod', '-R', 'u+rwX', d)
+        files = [os.path.relpath(os.path.join(dp, f), d + '/x') for dp, _, fn in os.walk(d + '/x') for f in fn if not f.endswith('.pyc')]
+        files = sorted(f for f in files if not os.path.islink(d + '/x/' + f))
+
+        def line(f):
+            with open(d + '/x/' + f, 'rb') as h:
+                return '%s  %s\n' % (hashlib.file_digest(h, 'sha256').hexdigest(), f)
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            return ''.join(pool.map(line, files)).encode()
+
+
 def find_target(box):
     names = {}
     for l in box.sh('lsblk -dno NAME,SERIAL').split('\n'):
@@ -526,7 +552,8 @@ def scenario(image, outdir, name):
     d = os.path.join(outdir, name)
     os.makedirs(d, exist_ok=True)
     res = {'scenario': name, 'ok': False, 'problems': []}
-    live = os.path.join(os.path.dirname(image), 'it-%s-live.img' % name)
+    iso, bus = image.endswith('.iso'), 'usb' if os.environ.get('IT_STICK') else 'cd'
+    live = os.path.join(os.path.dirname(image), 'it-%s-live.%s' % (name, 'iso' if iso else 'img'))
     tgt = os.path.join(os.path.dirname(image), 'it-%s-target.img' % name)
     stick, usb = os.path.join(d, 'stick.img'), []
     vm = None
@@ -534,7 +561,7 @@ def scenario(image, outdir, name):
         subprocess.run(['cp', '--reflink=always', image, live], check=True)
         if sc.get('stick'):
             make_stick(stick, **sc['stick'])
-            usb = [*stick_args(stick), '-device', plug(1)]
+            usb = [*stick_args(stick, controller=not (iso and bus == 'usb')), '-device', plug(1)]
         before = sc['prep'](tgt, d) if sc.get('prep') else None
         if not sc.get('prep'):
             sh_host('truncate', '-s', sc.get('size', '12G'), tgt)
@@ -542,8 +569,8 @@ def scenario(image, outdir, name):
         for k, v in dict(language='en', keymap='us', kb_layout='us', timezone='UTC', hostname=name.replace('-', '')).items():
             plan.setdefault(k, v)
         pl = os.path.join(d, 'payload.tar')
-        payload(pl, dict(plan, disk='@TARGET@'))
-        vm = VM(live, d, mem='3G', cpus=2, direct=False, firmware=sc['live_fw'], bus='virtio',
+        payload(pl, dict(plan, disk='@TARGET@'), own=not iso, more={'root/usr.sums': usr_sums(image)} if iso else {})
+        vm = VM(live, d, mem='3G', cpus=2, direct=False, firmware=sc['live_fw'], bus=bus if iso else 'virtio',
                 extra=[*extra_drive(tgt, 't0', sc['bus'], 'target0'), *extra_drive(pl, 'pl', 'virtio', 'payload', True), *usb])
         box = Box(vm)
         vm.start()
@@ -564,6 +591,8 @@ def scenario(image, outdir, name):
         box.sh('tar -xf /dev/%s -C /' % names['payload'])
         box.sh("sed -i -e 's|@TARGET@|/dev/%s|' -e 's|@P1@|%s|' -e 's|@P2@|%s|' -e 's|@P3@|%s|' -e 's|@STICK@|/dev/%s|' /root/plan.json" % (t, pn(1), pn(2), pn(3), names.get('keystick1', '')))
         live_info = {'homes': box.sh('stat -c "%n %U:%G %a" /home/user /home/guest /root | tr "\\n" ";"')}
+        if iso:                                                    # the live system says itself how far it is; the list of what has to be on the disk goes along in /opt
+            box.sh('mkdir -p /opt && cp /root/usr.sums /opt/')
         res['live_disks'] = box.sh('lsblk -rno NAME,SIZE,TYPE,SERIAL | tr "\\n" ";"')
         if sc.get('errors'):
             return errors_scenario(box, res, names)
@@ -592,6 +621,10 @@ def scenario(image, outdir, name):
                                   want_entry=keep and fw == 'uefi', extra=usb)
             if box is None:
                 break
+            if i == 0 and iso:
+                res['same'] = box.sh('cd /; sha256sum -c --quiet /opt/usr.sums 2>&1 | tail -n 5; wc -l < /opt/usr.sums; ls -d /run/initramfs/privos /etc/privos/live 2>/dev/null; rm -r /opt/usr.sums; echo', 300)
+                if not re.fullmatch(r'\d{5}', res['same'].strip()):
+                    res['problems'].append('/usr on the disk is not the one of PrivOS on the ISO: ' + res['same'][-300:])
             if i == 0:
                 user_login_check(box, plan, res, label)
                 res[label + '_shot'] = vm.shot('menu-' + label)

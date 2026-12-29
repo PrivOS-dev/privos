@@ -5,12 +5,13 @@ hand-over to each of them, what each leaves behind, fallbacks.
 Every screen is compared pixel by pixel with the same scene rendered on the host from branding/ui (what the VM
 shows must be what the code draws). Screenshots go to OUTDIR; the first failure shows up there.
 
-    python3 -u -I tools/starttest.py IMAGE OUTDIR            # IMAGE = a throw-away copy (cp --reflink=always)
+    python3 -u -I tools/starttest.py IMAGE OUTDIR            # IMAGE = a throw-away copy (cp --reflink=always). The ISO works, too: as a stick that could
+                                                             # be written to. After a restart nothing may be left, and not a byte of the stick may be another one
 
 Hermetic: the VM's network is QEMU "restrict=on" (no contact with the outside, Tor cannot bootstrap).
 At the end the whole disk image is searched for a marker that was only ever written inside a Private session (it must
 not be there) and for a control marker written to the normal disk (it must be there: proves the search works)."""
-import os, re, sys, time
+import hashlib, os, re, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from vmdrive import VM
@@ -23,6 +24,7 @@ import start
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 IMG, OUT = sys.argv[1], sys.argv[2]
+ISO = IMG.endswith('.iso')
 PW = 'privos-test-only-1'
 W, H = 1280, 800
 results = []
@@ -162,6 +164,11 @@ def scan_image(path, pats):
     return counts
 
 
+def checksum(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
 # the marker only ever written inside the Private session, and a control marker that goes to the disk. Built in the VM from
 # two halves so that the command line itself (typed on the console) never contains the whole marker.
 SECRET = b'PRIVOS' + b'GUESTDATA' + b'7731'
@@ -170,7 +177,10 @@ CONTROL = b'PRIVOS' + b'ROOTDATA' + b'4417'
 # the firewall: does it drop what no rule lets out, and how many apps have the VPN instead of Tor?
 RULES = "nft list chain inet privos output | grep -c 'policy drop'; nft list set inet privos app_vpn | grep -c elements"
 NIC = ['-nic', 'user,model=virtio-net-pci,restrict=on']
-vm = VM(IMG, OUT, mem='2G', cpus=2, direct=False, vga='std', nics=NIC)
+WELCOME = render(start.Welcome(ui, b_key='welcome_iso' if ISO else 'welcome_b', installer=True))
+vm = VM(IMG, OUT, mem='2G', cpus=2, direct=False, vga='std', nics=NIC, bus='usb' if ISO else 'virtio')
+if ISO:
+    before = checksum(IMG)
 try:
     # ---------------------------------------------------------------- loading screen, first-start setup
     vm.start()
@@ -182,10 +192,10 @@ try:
         if differs(got, render(start.Splash(ui)), [BAR]) is None:
             seen = True
             break
-        if differs(got, render(start.Welcome(ui, installer=True))) is None:
+        if differs(got, WELCOME) is None:
             break
     ok('loading screen shows up (logo, bar, text)', seen, 'after %.1f s' % (time.time() - t0))
-    ok('loading screen ends by itself, the setup starts (welcome page, pixel-identical)', look(vm, 'welcome', render(start.Welcome(ui, installer=True)), tries=40, wait=1.0))
+    ok('loading screen ends by itself, the setup starts (welcome page, pixel-identical)', look(vm, 'welcome', WELCOME, tries=40, wait=1.0))
     vm.key('ret')
     ok('root password page', look(vm, 'pw-root', pw_page('root')))
     vm.type('abc', fast=True)
@@ -342,7 +352,18 @@ try:
     vm.key('ret')
     ok('restart question confirmed: the VM reboots', vm.expect(r'privos login:', 120))
     vm.buf = ''
-    ok('after the reboot the loading screen is shown again, then the menu directly (no setup, Desktop preselected)',
+    if ISO:
+        ok('after the reboot nothing is left: the setup starts again', look(vm, 'welcome-reboot', WELCOME, tries=40, wait=1.0))
+        vm.key('ret')
+        for page in ('root', 'user'):
+            ok('... and asks for the password of %s' % page, look(vm, 'pw-again-' + page, pw_page(page), tries=12))
+            for _ in range(2):
+                vm.type(PW, fast=True)
+                vm.key('ret')
+                time.sleep(0.5)
+        ok('... and is finished', look(vm, 'done-again', render(start.Welcome(ui, 'done', 'done_a', '')), tries=12))
+        vm.key('ret')
+    ok('after the reboot the loading screen is shown again, then the menu%s, Desktop preselected' % (' after the setup' if ISO else ' directly (no setup)'),
        look(vm, 'menu-reboot', menu(0), [STATUS], tries=40, wait=1.0))
 
     # ---------------------------------------------------------------- Gateway
@@ -352,9 +373,10 @@ try:
     vm.key('g')
     ok('Gateway can be selected', look(vm, 'menu-gw', menu(2), [STATUS]))
     vm.key('ret')
-    ok('Gateway asks for the password of user, too', look(vm, 'auth-gw', auth_page()))
-    vm.type(PW, fast=True)
-    vm.key('ret')
+    if not ISO:                                                                       # (from the ISO it was chosen a moment ago: then nobody is asked)
+        ok('Gateway asks for the password of user, too', look(vm, 'auth-gw', auth_page()))
+        vm.type(PW, fast=True)
+        vm.key('ret')
     took = wait_session(vm, 'user', 90)
     ok('Gateway: Hyprland and the shell run as user', took is not None, 'after %.0f s' % (took or 0))
     ok('Gateway: the teal wallpaper', wallpaper_ok(vm, 'gateway-desktop', 'gateway-'))
@@ -410,7 +432,10 @@ t = time.time()
 found = scan_image(IMG, [SECRET, CONTROL])
 print('disk image searched in %.0f s: guest marker %d x, control marker %d x' % (time.time() - t, found[SECRET], found[CONTROL]), flush=True)
 ok('the disk image contains nothing of what was written inside the Private session', found[SECRET] == 0)
-ok('(control) the marker written to the normal disk IS found, so the search works', found[CONTROL] >= 1)
+if ISO:
+    ok('nor anything else: the stick is the same as before, byte by byte', found[CONTROL] == 0 and checksum(IMG) == before)
+else:
+    ok('(control) the marker written to the normal disk IS found, so the search works', found[CONTROL] >= 1)
 
 bad = [n for n, c in results if not c]
 print('\n%d checks, %d failed%s' % (len(results), len(bad), (': ' + '; '.join(bad)) if bad else ''))

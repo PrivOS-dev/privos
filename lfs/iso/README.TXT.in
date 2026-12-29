@@ -1,0 +1,11 @@
+PrivOS @VERSION@ - early access beta
+
+Start a computer or a virtual machine from this medium (boot menu: usually F12,
+F11, F10, F9 or Esc right after switching on). Secure Boot has to be off.
+
+PrivOS then runs without being installed. Nothing is written to this medium or
+to a disk, and everything you do is gone when the computer is switched off.
+Press I on the first page, or choose the card "Install", to install it.
+
+Instructions, source code and new versions:
+https://privos-dev.github.io/privos/

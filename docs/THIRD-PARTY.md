@@ -12,7 +12,7 @@ author before you use them for something else.
 ## Source code
 
 For every program under the GPL, LGPL or a similar licence, the *complete corresponding source* is offered with the release that
-contains the binary: a release consists of the image (`privos-VERSION-x86_64.img.zst`), the build tree (`privos-VERSION-build-tree.tar.zst`:
+contains the binary: a release consists of the image (`privos-VERSION-x86_64.img.zst`; the ISO and the update file hold the same system), the build tree (`privos-VERSION-build-tree.tar.zst`:
 the scripts of this repository) and the folder `sources/` (every source archive and every patch that went into the image, as listed
 below, with checksums in `SHA256SUMS`). Everything can be rebuilt from them (see `docs/BUILDING.md`). If a release was distributed
 without the `sources/` folder, write to the maintainer: the source is provided on request, for at least three years after the release.

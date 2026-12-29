@@ -16,8 +16,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LFS = os.path.dirname(HERE)
 PY = [sys.executable, '-u', '-I']
 
-# name, needs a private copy of the image, minutes allowed, arguments after the script ({img}, {out} and {update}, the update file next to the
-# image that mkimage.sh makes together with it, are replaced)
+# name, needs a private copy of the image, minutes allowed, arguments after the script ({img}, {out}, {update}, the update file next to the
+# image that mkimage.sh makes together with it, and {iso}, the ISO next to it that mkiso.sh makes, are replaced)
 HOST = [
     ('i18ncheck', ['i18ncheck.py']),
     ('audioeventtest', ['audioeventtest.py']),
@@ -76,6 +76,10 @@ VM = [                 # the long ones first: with two lanes they fill the time 
     ('installtest', False, 150, ['installtest.py', '{img}', '{out}']),
     ('boottest', False, 90, ['boottest.py', '{img}', '{out}', 'pmbr', 'bios-virtio', 'bios-ahci', 'bios-nvme', 'bios-usb', 'bios-scsi',
                               'uefi-virtio', 'uefi-ahci', 'uefi-nvme', 'uefi-usb', 'uefi-scsi', 'direct', 'safe-bios', 'safe-uefi', 'grow']),
+    ('isotest', False, 60, ['isotest.py', '{iso}', '{out}']),              # the ISO: every way to start from it, and what it says when something is wrong
+    ('starttest-iso', True, 20, ['starttest.py', '{iso}', '{out}']),       # ... the start screens, and that nothing is kept
+    ('installtest-iso', False, 40, ['installtest.py', '{iso}', '{out}', 'bios-wipe', 'uefi-crypt']),    # ... what the installer puts on the disk is the PrivOS of the image
+    ('installuitest-iso', False, 30, ['installuitest.py', '{iso}', '{out}', 'wipe-de', 'pulled-uefi']),
     ('suspendtest', True, 40, ['suspendtest.py', '{img}', '{out}', '--uefi']),
     ('audiotest', True, 40, ['audiotest.py', '{img}', '{out}']),
     ('gpudrvtest', False, 60, ['gpudrvtest.py', '{img}', '{out}']),
@@ -131,6 +135,10 @@ def update_file(image):
     return os.path.splitext(image or '')[0] + '.update'
 
 
+def iso_file(image):
+    return os.path.splitext(image or '')[0] + '.iso'
+
+
 def last_summary(log):
     """the last line of a log that sounds like a verdict (for the table)"""
     try:
@@ -163,17 +171,17 @@ def run_one(name, argv, outdir, minutes, image=None, copy=False):
     out = os.path.join(outdir, name)
     log = os.path.join(outdir, name + '.log')
     os.makedirs(out, exist_ok=True)
-    img = image
+    img = source = iso_file(image) if '{iso}' in argv else image
     if image:
         wait_for_memory()
     if copy:
-        img = os.path.join(os.path.dirname(image), '.testall-%s-%d.img' % (name, os.getpid()))
-        subprocess.run(['cp', '--reflink=auto', image, img], check=True)
+        img = os.path.join(os.path.dirname(image), '.testall-%s-%d%s' % (name, os.getpid(), os.path.splitext(source)[1]))
+        subprocess.run(['cp', '--reflink=auto', source, img], check=True)
     started = time.time()
     status = 'ok'
     say('START  %-22s (up to %d min)' % (name, minutes))
     try:
-        args = [a.replace('{img}', img or '').replace('{out}', out).replace('{update}', update_file(image)) for a in argv]
+        args = [a.replace('{img}', img or '').replace('{iso}', img or '').replace('{out}', out).replace('{update}', update_file(image)) for a in argv]
         with open(log, 'wb') as f:
             p = subprocess.Popen(PY + [os.path.join(HERE, args[0])] + args[1:], cwd=LFS, stdout=f, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, start_new_session=True)
@@ -232,9 +240,9 @@ def main():
         for t in vms:
             print('vm    ', t[0], '(own copy)' if t[1] else '')
         return 0
-    if vms and pos and not os.path.exists(update_file(pos[0])):
-        for t in [t for t in vms if '{update}' in t[3]]:
-            say('SKIPPED %-22s there is no %s (UPDATE=... for mkimage.sh makes it)' % (t[0], os.path.basename(update_file(pos[0]))))
+    for word, name, how in (('{update}', update_file, 'UPDATE=... for mkimage.sh makes it'), ('{iso}', iso_file, 'mkiso.sh makes it')):
+        for t in [t for t in vms if pos and word in t[3] and not os.path.exists(name(pos[0]))]:
+            say('SKIPPED %-22s there is no %s (%s)' % (t[0], os.path.basename(name(pos[0])), how))
             vms.remove(t)
     if len(pos) < (2 if vms else 1):
         print(__doc__)

@@ -1,0 +1,158 @@
+#!/usr/bin/bash
+# PrivOS from the ISO (a DVD, a stick that the ISO was written to, the drive of a virtual machine): /init of that start. mkiso.sh packs it into
+# /boot/live.img on the ISO, which the boot loader puts behind the usual initramfs: so it lies over the /init in there (stage2/initramfs-init).
+#
+# Nothing is written to the medium or to a disk. PrivOS lies on the medium in one packed file; what changes while it runs goes into memory and is gone
+# when the computer is switched off.
+#
+#   /run/initramfs/privos/medium   the medium
+#                         stick    the stick, when the ISO lies on it as a file, among others (Ventoy)
+#                         system   PrivOS: the same files as in the disk image of this version
+#                         live     the few files that are different on the ISO; they lie over it
+#                         ram      what has changed since the start, on top of both
+# (below /run/initramfs, because systemd leaves what is mounted there alone. branding/install/privos_install.py knows these names, too)
+#
+# Kernel command line understood here:
+#   privos.iso=ID   the medium that belongs to this kernel: the one that has the file privos/ID
+#   privos.check    compare the medium with its checksums first
+#   rd.shell   open a shell before anything is mounted     rd.debug   trace this script
+
+export PATH=/usr/bin:/usr/sbin
+mount -t proc -o nosuid,noexec,nodev proc /proc
+mount -t sysfs -o nosuid,noexec,nodev sysfs /sys
+mount -t devtmpfs -o mode=0755,nosuid devtmpfs /dev
+mkdir -p /dev/pts /dev/shm /run /newroot
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+P=/run/initramfs/privos
+mkdir -p $P/medium $P/stick $P/system $P/live $P/ram
+
+id=; check=0; want_shell=0
+for w in $(cat /proc/cmdline); do
+  case $w in
+    privos.iso=*)  id=${w#privos.iso=} ;;
+    privos.check)  check=1 ;;
+    rd.shell)      want_shell=1 ;;
+    rd.debug)      set -x ;;
+  esac
+done
+
+rescue() {   # a shell on the console; leaving it tries again
+  echo
+  echo "PrivOS: $*"
+  echo "  disks the kernel sees:"; sed 's/^/    /' /proc/partitions
+  echo "  filesystems found:"; blkid 2>/dev/null | sed 's/^/    /'
+  echo "  Type 'exit' to try again."
+  echo
+  setsid -c bash </dev/console >/dev/console 2>&1
+}
+
+go_on() {   # somebody has to read what stands there
+  echo "  Enter: go on anyway.   Ctrl+Alt+Del: restart."
+  read -r _ </dev/console || sleep 10
+}
+
+coldplug() {   # load the drivers for hardware that is already there (modules in this initramfs only)
+  find /sys/devices -name modalias -type f -print0 2>/dev/null | xargs -0 cat 2>/dev/null | sort -u \
+    | xargs modprobe -a -b -q 2>/dev/null
+  return 0
+}
+
+find_medium() {   # the ISO as it is, or its files on a stick with FAT (that is what some programs make of an ISO)
+  local kind dev
+  for kind in iso9660 vfat; do
+    for dev in /sys/class/block/*; do
+      dev=/dev/${dev##*/}
+      case $dev in /dev/loop*|/dev/ram*|/dev/zram*) continue ;; esac
+      [ "$(blkid -p -o value -s TYPE "$dev" 2>/dev/null)" = $kind ] || continue
+      mount -t $kind -o ro,nosuid,nodev,noexec "$dev" $P/medium 2>/dev/null || continue
+      [ -s "$P/medium/privos/$id" ] && return 0
+      umount $P/medium
+    done
+  done
+  return 1
+}
+
+find_file() {   # the ISO as a file on a stick with exFAT or FAT. That is what is left to see for programs that put many ISOs on one stick (Ventoy)
+  local dev kind file
+  shopt -s nullglob nocaseglob
+  [ -s /exfat.ko.zst ] && (exec -a insmod kmod /exfat.ko.zst) 2>/dev/null      # (the usual initramfs does not have it; mkiso.sh has put it next to this script)
+  for dev in /sys/class/block/*; do
+    dev=/dev/${dev##*/}
+    case $dev in /dev/loop*|/dev/ram*|/dev/zram*) continue ;; esac
+    kind=$(blkid -p -o value -s TYPE "$dev" 2>/dev/null)
+    case $kind in exfat|vfat) ;; *) continue ;; esac
+    mount -t $kind -o ro,nosuid,nodev,noexec "$dev" $P/stick 2>/dev/null || continue
+    for file in $P/stick/*.iso $P/stick/*/*.iso $P/stick/*/*/*.iso; do
+      mount -t iso9660 -o ro,loop,nosuid,nodev,noexec "$file" $P/medium 2>/dev/null || continue
+      [ -s "$P/medium/privos/$id" ] && return 0
+      umount $P/medium
+    done
+    umount $P/stick
+  done
+  return 1
+}
+
+wait_medium() {   # a DVD takes its time, a stick behind a hub, too
+  local n=0
+  until find_medium; do
+    n=$((n + 1))
+    [ $n -ge 60 ] && return 1
+    [ $n -eq 3 ] && echo "PrivOS: waiting for the medium with PrivOS ..."
+    if [ $((n % 3)) -eq 0 ]; then
+      coldplug
+      find_file && return 0
+    fi
+    sleep 1
+  done
+}
+
+put_together() {   # -> /newroot
+  mount -t squashfs -o ro,loop,nodev $P/medium/privos/system.squashfs $P/system &&
+  mount -t squashfs -o ro,loop,nodev $P/medium/privos/live.squashfs $P/live &&
+  mount -t tmpfs -o mode=0700,size=50% privos-ram $P/ram &&
+  mkdir -m 755 $P/ram/files $P/ram/work &&
+  mount -t overlay -o lowerdir=$P/live:$P/system,upperdir=$P/ram/files,workdir=$P/ram/work,redirect_dir=on privos-iso /newroot &&
+  [ -x /newroot/sbin/init ]
+}
+
+take_apart() {
+  umount /newroot; umount $P/ram; umount $P/live; umount $P/system; umount $P/medium; umount $P/stick
+} 2>/dev/null
+
+read -r _ kb _ < /proc/meminfo
+if [ "$kb" -lt 1500000 ]; then
+  echo
+  echo "PrivOS: this computer has only $((kb / 1024)) MB of memory. Started from the ISO, PrivOS needs 2 GB or more."
+  echo "  A virtual machine: switch it off and give it more."
+  go_on
+fi
+
+coldplug
+[ $want_shell = 1 ] && rescue "rd.shell was given"
+
+while :; do
+  if ! wait_medium; then
+    rescue "the medium with PrivOS was not found. Plug the stick into another USB port, or write the ISO to it again (as it is: \"DD mode\")."
+    continue
+  fi
+  if [ $check = 1 ]; then
+    echo "PrivOS: comparing the medium with its checksums. This takes a minute or two ..."
+    if (cd $P/medium && sha256sum -c --quiet privos/SHA256SUMS); then
+      echo "PrivOS: the medium is fine."
+      sleep 2
+    else
+      echo
+      echo "PrivOS: this medium is DAMAGED. Load the ISO again or write it again, best to another stick."
+      go_on
+    fi
+    check=0
+  fi
+  put_together && break
+  take_apart
+  rescue "the files on the medium cannot be used. Choose \"check this medium\" in the boot menu."
+done
+
+# /proc /sys /dev /run are moved over by switch_root
+exec switch_root /newroot /sbin/init
+rescue "switch_root failed"
+exec bash

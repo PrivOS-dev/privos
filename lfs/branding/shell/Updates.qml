@@ -43,6 +43,7 @@ Singleton {
         case "answer": return I18n.tr("The answer makes no sense to this version of PrivOS.");
         case "room": return I18n.tr("Not enough room on the disk.");
         case "busy": return I18n.tr("Another update is running.");
+        case "iso": return I18n.tr("This PrivOS was started from the ISO, where nothing can be changed. Install it on a disk, or load the new ISO.");
         case "other-runs": return I18n.tr("This is the other version. Log in once more before you delete one of the two.");
         case "private": case "forbidden": case "no-service": return I18n.tr("Updates are only possible in the normal session.");
         default: return I18n.tr("Something went wrong.") + (text ? " (" + text + ")" : "");

@@ -51,6 +51,8 @@ GUID_SWAP = '0657FD6D-A4AB-43C4-84E5-0933C84B4F4F'
 MIB = 1 << 20
 GIB = 1 << 30
 TARGET = '/mnt/target'
+ISO = '/run/initramfs/privos'                 # this PrivOS was started from the ISO (iso/init): medium/ the ISO, stick/ the stick with the ISO as a file, system/ the files of PrivOS, live/ what is different on the ISO
+LIVE_MARK = '/etc/privos/live'                # there: this system can install itself; on the ISO it says how many bytes that are
 SHARE = '/usr/lib/privos/install'
 MIN_DISK_GIB = 10            # the system itself is about 6 GB
 MIN_ROOT_GIB = 8
@@ -243,7 +245,7 @@ def list_disks():
         free = [{'start': a, 'end': b, 'size': (b - a + 1) * ss} for a, b in free_regions(d['path'])]
         out.append({'path': d['path'], 'model': (d.get('model') or '').strip(), 'size': int(d['size']), 'tran': d.get('tran'),
                     'removable': truthy(d.get('rm')), 'readonly': truthy(d.get('ro')), 'pttype': d.get('pttype'),
-                    'live': any(m in ('/', '/boot', '/boot/efi') for m in mounts),
+                    'live': any(m in ('/', '/boot', '/boot/efi', ISO + '/medium', ISO + '/stick') for m in mounts),
                     'mounted': bool(mounts), 'partitions': parts, 'free': free, 'sector_size': ss})
     return out
 
@@ -638,9 +640,16 @@ class Job:
                 run('umount', '-R', '%s/%s' % (TARGET, d), check=False)
 
     # ---- copying the system
+    def size(self):
+        """about how many bytes there are to copy"""
+        try:
+            return int(open(LIVE_MARK).read())                       # the ISO: what is in / there does not take room in a file system that could be asked
+        except (OSError, ValueError):
+            st = os.statvfs('/')
+            return max(1, (st.f_blocks - st.f_bfree) * st.f_frsize)
+
     def copy_system(self, lo, hi):
-        st = os.statvfs('/')
-        total = max(1, (st.f_blocks - st.f_bfree) * st.f_frsize)
+        total = self.size()
         help_text = run('tar', '--help').stdout
         flags = [f for f in ('--xattrs', '--acls') if f in help_text]
         if '--xattrs' in flags:
@@ -685,6 +694,14 @@ class Job:
                 open(path, 'wb').close()
             os.chown(path, st.st_uid, st.st_gid)
             os.chmod(path, st.st_mode & 0o7777)
+        for dp, _, fn in os.walk(ISO + '/live'):                      # what is different on the ISO is not for the disk
+            for n in fn:
+                rel = os.path.relpath(os.path.join(dp, n), ISO + '/live')
+                src, path = os.path.join(ISO, 'system', rel), os.path.join(TARGET, rel)
+                if os.path.lexists(path):
+                    os.remove(path)
+                if os.path.exists(src) and '/' + rel != LIVE_MARK:
+                    shutil.copy2(src, path)                            # (all of them are plain files of root)
 
     # ---- settings of the new system
     def configure(self):
@@ -748,7 +765,7 @@ class Job:
         os.chown(T + '/home/guest', st.st_uid, st.st_gid)
         os.chmod(T + '/home/guest', st.st_mode & 0o7777)
         run('chpasswd', '-R', T, input='root:%s\nuser:%s\n' % (p['root_password'], p['user_password']))
-        for f in ('/etc/privos/growfs', '/etc/privos/live', '/etc/issue.d/50-privos-install.issue'):            # (not copied anyway)
+        for f in ('/etc/privos/growfs', LIVE_MARK, '/etc/issue.d/50-privos-install.issue'):            # (not copied anyway)
             if os.path.exists(T + f):
                 os.remove(T + f)
 

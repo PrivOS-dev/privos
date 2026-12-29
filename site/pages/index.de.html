@@ -55,7 +55,7 @@
 <section class="block" id="download">
 <div class="wrap">
 <h2>Download</h2>
-<p class="sub">PrivOS {{version}} kommt als ein <strong>Plattenabbild</strong>, nicht als ISO. Das Abbild leistet hier, wofür eine ISO da wäre: Es startet auf BIOS- und UEFI-Rechnern, läuft von einem USB-Stick oder in einer virtuellen Maschine und installiert sich mit der Karte <em>Install</em> auf eine Platte.</p>
+<p class="sub">PrivOS {{version}} gibt es in zwei Formen, mit demselben System darin. Die <strong>ISO</strong> ist zum Ausprobieren und zum Installieren. Das <strong>Plattenabbild</strong> ist für einen USB-Stick, den du weiter benutzen willst: Es behält, was du tust. Beide starten auf BIOS- und UEFI-Rechnern und in virtuellen Maschinen.</p>
 {{downloads}}
 <div class="note warn"><p><strong>Bevor du anfängst:</strong> Zum Starten des Sticks und zum Installieren muss Secure Boot aus sein (das installierte System kann es danach nutzen, mit eigenen Schlüsseln). Wenn Windows BitLocker nutzt, halte den Wiederherstellungsschlüssel bereit, bevor du Secure Boot ausschaltest.</p></div>
 {{verify}}
@@ -69,33 +69,37 @@
 <div class="ways">
 <div class="way">
 <h3>In einer virtuellen Maschine (QEMU)</h3>
-<p>Der schnellste Weg zum Ausprobieren. <strong>Arbeite mit deiner eigenen Kopie</strong>: Alles, was du darin tust, wird in diese Datei geschrieben.</p>
-<pre class="cmd"><code>zstd -d {{img_name}} -o privos.img
+<p>Der schnellste Weg zum Ausprobieren. Der erste Befehl legt eine leere Platte an, auf die du PrivOS installieren kannst. Solange du das nicht tust, bleibt nichts: Schaltest du die Maschine aus, ist alles weg, was du darin getan hast.</p>
+<pre class="cmd"><code>truncate -s 20G privos-disk.img
 qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 3G \
-  -drive file=privos.img,format=raw,if=virtio \
+  -cdrom {{iso_name}} \
+  -drive file=privos-disk.img,format=raw,if=virtio \
   -vga std -nic user</code></pre>
-<p class="muted">Mit einer zweiten, leeren Platte von 12 GiB oder mehr kannst du den Installer ausprobieren. <code>-vga std</code> gibt es in jedem QEMU, aber der Bildschirm behält seine Größe, wenn du das Fenster veränderst; mit dem virtio-Grafikgerät (<code>-device virtio-vga</code>) folgt er dem Fenster. Manche Distributionen liefern dieses Gerät als eigenes Paket, und QEMU meldet &bdquo;not a valid device model name&ldquo;, wenn es fehlt. Unter Windows oder macOS hat QEMU andere Beschleuniger (<code>-accel whpx</code>, <code>-accel hvf</code>, mit <code>-cpu max</code>); getestet wurde nur KVM.</p>
+<p class="muted">Ist PrivOS installiert, startet derselbe Befehl es von der Platte. <code>-vga std</code> gibt es in jedem QEMU, aber der Bildschirm behält seine Größe, wenn du das Fenster veränderst; mit dem virtio-Grafikgerät (<code>-device virtio-vga</code>) folgt er dem Fenster. Manche Distributionen liefern dieses Gerät als eigenes Paket, und QEMU meldet &bdquo;not a valid device model name&ldquo;, wenn es fehlt. Unter Windows oder macOS hat QEMU andere Beschleuniger (<code>-accel whpx</code>, <code>-accel hvf</code>, mit <code>-cpu max</code>); getestet wurde nur KVM.</p>
 </div>
 <div class="way">
 <h3>VirtualBox, VMware, virt-manager</h3>
-<p>Diese wollen die Platte in ihrem eigenen Format. Wandle das entpackte Abbild um (<code>qemu-img</code> gehört zu QEMU):</p>
-<pre class="cmd"><code>qemu-img convert -f raw -O vdi   privos.img privos.vdi    # VirtualBox
-qemu-img convert -f raw -O vmdk  privos.img privos.vmdk   # VMware
-qemu-img convert -f raw -O qcow2 privos.img privos.qcow2  # virt-manager, Boxes</code></pre>
-<p class="muted">Leg eine 64-Bit-Linux-Maschine mit 2 GB RAM oder mehr an und nimm die umgewandelte Datei als Platte (BIOS oder EFI gehen beide). Diese Programme wurden <strong>nicht getestet</strong>; getestet wurde nur QEMU/KVM.</p>
+<p>Leg eine neue Maschine für ein 64-Bit-Linux an, mit 3 GB RAM oder mehr und einer leeren Platte von 12 GB oder mehr. Leg die ISO in ihr DVD-Laufwerk und starte sie. BIOS und EFI gehen beide.</p>
+<p class="muted">Diese Programme wurden <strong>nicht getestet</strong>; getestet wurde nur QEMU/KVM. Willst du dort lieber das Plattenabbild nehmen, entpack es und wandle es in ihr eigenes Format um: <code>qemu-img convert -f raw -O vdi privos.img privos.vdi</code> für VirtualBox, <code>vmdk</code> statt <code>vdi</code> für VMware.</p>
 </div>
 <div class="way">
 <h3>Auf einem echten Computer (USB-Stick)</h3>
-<p>Du brauchst einen Stick mit 8 GB oder mehr; <strong>alles darauf wird gelöscht</strong>. Schreib das Abbild <em>so, wie es ist</em> („DD-Modus“), nicht als ISO.</p>
+<p>Du brauchst einen Stick mit 2 GB oder mehr; <strong>alles darauf wird gelöscht</strong>. Schreib die ISO <em>so, wie sie ist</em> („DD-Modus“).</p>
+<pre class="cmd"><code>sudo dd if={{iso_name}} of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
+<p class="muted">Prüfe das <code>X</code> zweimal: <code>dd</code> schreibt dorthin, wohin du es sagst. Unter Windows nimm <a href="https://rufus.ie" rel="noopener noreferrer">Rufus</a> (wähl „DD Image“, wenn es fragt), unter macOS balenaEtcher oder <code>dd</code>. Starte den Computer dann vom Stick (Bootmenü: oft F12, F11, F10, F9 oder Esc). <a href="@/docs/install.html">Alle Einzelheiten</a> (englisch).</p>
+</div>
+<div class="way">
+<h3>Auf einem Stick, der alles behält</h3>
+<p>Nimm das Plattenabbild. PrivOS wohnt dann auf dem Stick, mit deinen Konten, Dateien, Apps und Einstellungen, und nutzt ihn ganz. Du brauchst 8 GB oder mehr; <strong>alles auf dem Stick wird gelöscht</strong>.</p>
 <pre class="cmd"><code>zstd -dc {{img_name}} | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
-<p class="muted">Prüfe das <code>X</code> zweimal: <code>dd</code> schreibt dorthin, wohin du es sagst. Unter Windows nimm <a href="https://rufus.ie" rel="noopener noreferrer">Rufus</a> („DD Image“ wählen), nachdem du die <code>.zst</code> entpackt hast (7-Zip 24 oder neuer kann das). Unter macOS balenaEtcher oder <code>dd</code>. Starte den Computer dann vom Stick (Bootmenü: oft F12, F11, F10, F9 oder Esc). <a href="@/docs/install.html">Alle Einzelheiten</a> (englisch).</p>
+<p class="muted">Unter Windows und macOS entpackst du die <code>.zst</code> zuerst (7-Zip 24 oder neuer kann das) und schreibst sie dann wie oben. In einer virtuellen Maschine ist das entpackte Abbild die Platte.</p>
 </div>
 </div>
 <h3>Der erste Start</h3>
 <ol class="steps">
-<li>PrivOS zeigt einen Ladebildschirm und lässt dich die Passwörter von <code>root</code> und <code>user</code> wählen. Es gibt keine Standardpasswörter.</li>
+<li>PrivOS zeigt einen Ladebildschirm und lässt dich die Passwörter von <code>root</code> und <code>user</code> wählen. Es gibt keine Standardpasswörter. Die ISO fragt bei jedem Start, weil sie nichts behält.</li>
 <li>Der Startbildschirm bietet seine Karten an: <strong>Desktop</strong> (alles über Tor), <strong>Terminal</strong>, <strong>Gateway</strong> (die Tor-Zentrale), <strong>Private</strong> (lebt nur im RAM) und auf einem Installationsmedium <strong>Install</strong>.</li>
-<li>Nutze es so vom Stick oder aus der VM, oder wähle <strong>Install</strong>: eine Platte löschen, freien Platz neben Windows nutzen oder von Hand partitionieren, auf Wunsch mit Plattenverschlüsselung. Die letzte Seite sagt dir, was passieren wird, und nichts ändert sich, bevor du es bestätigst.</li>
+<li>Nutze es so, wie es ist, oder wähle <strong>Install</strong>: eine Platte löschen, freien Platz neben Windows nutzen oder von Hand partitionieren, auf Wunsch mit Plattenverschlüsselung. Die letzte Seite sagt dir, was passieren wird, und nichts ändert sich, bevor du es bestätigst.</li>
 </ol>
 <p>Bleibt der Bildschirm schwarz, starte neu und wähle im Bootmenü <em>PrivOS (safe graphics)</em>. <code>privos-hwinfo</code> schreibt einen Hardware-Bericht ohne Seriennummern und Adressen, den du weitergeben kannst.</p>
 </div>
@@ -122,7 +126,7 @@ qemu-img convert -f raw -O qcow2 privos.img privos.qcow2  # virt-manager, Boxes<
 <h2>Fragen</h2>
 <details><summary>Macht PrivOS mich anonym?</summary><div><p>Nicht von allein. PrivOS sorgt dafür, dass alles, was das System sendet, durch Tor geht und nichts versehentlich hinausgelangt. Es kann aber nicht verhindern, dass ein Programm einer Website sagt, wer du bist, und Tor schützt nicht vor jemandem, der beide Enden einer Verbindung beobachten kann. Eine unabhängige Sicherheitsprüfung gab es nicht. Lies die <a href="@/docs/security.html">Sicherheitsrichtlinie</a> (englisch).</p></div></details>
 <details><summary>Ist es wie Tails oder Whonix?</summary><div><p>Das sind ausgereifte Projekte, die viele Leute seit Jahren prüfen. PrivOS ist neu, die Arbeit einer Person, und hatte keine solche Prüfung. Hängt deine Sicherheit von deinen Werkzeugen ab, nimm ein System mit langer öffentlicher Geschichte.</p></div></details>
-<details><summary>Warum gibt es keine ISO?</summary><div><p>Das Plattenabbild leistet alles, was eine ISO hier leisten würde: Es startet auf BIOS- und UEFI-Rechnern, läuft von einem USB-Stick oder in einer VM und installiert sich auf eine Platte. Außerdem wächst es beim ersten Start auf die Größe deiner Platte. Schreib es im DD-Modus auf einen Stick (Rufus fragt danach), dann verhält es sich wie ein Installationsmedium.</p></div></details>
+<details><summary>ISO oder Plattenabbild: welche Datei brauche ich?</summary><div><p>Die <strong>ISO</strong>, wenn du PrivOS ausprobieren oder installieren willst. Du musst nichts entpacken, sie passt auf einen kleinen Stick und in das DVD-Laufwerk jeder virtuellen Maschine, und sie ändert sich nie: Was du tust, steht nur im Arbeitsspeicher und ist weg, wenn der Computer ausgeschaltet wird. Das <strong>Plattenabbild</strong>, wenn PrivOS auf dem Stick wohnen soll: Es behält deine Konten, Dateien und Apps und wächst beim ersten Start auf die Größe des Sticks. Das System ist in beiden dasselbe, und was der Installer auf deine Platte bringt, auch.</p></div></details>
 <details><summary>Sprachanrufe und Spiele gehen über Tor nicht. Und jetzt?</summary><div><p>Richte ein VPN ein (<em>Einstellungen &gt; VPN</em>) und gib der App das VPN statt Tor (<em>Einstellungen &gt; Apps</em>). Das verlangt das Passwort von root, und nur diese App verlässt Tor. Die Server, mit denen sie spricht, sehen die Adresse des VPN. Einen Weg mit deiner eigenen Adresse gibt es nicht: Ohne VPN hat so eine App kein Internet.</p></div></details>
 <details><summary>Kann ich in Discord meinen Bildschirm teilen?</summary><div><p>Ja, mit Ton. Installiere Discord aus Flathub im Fenster <em>Apps</em> und gib ihm das VPN, denn Anrufe gehen über Tor nicht. Wenn es deinen Bildschirm zeigen will, fragt PrivOS, welchen Bildschirm oder welches Fenster es sehen darf, und ein rotes Zeichen in der Leiste bleibt, solange jemand zusieht. Benachrichtigungen und der offene Tresor bleiben für die anderen schwarz. Getestet wurde das mit einem Programm, das so fragt wie Discord, nicht mit Discord selbst. Der Browser von PrivOS kann es nicht: Dort ist WebRTC aus.</p></div></details>
 <details><summary>Was passiert, wenn ich den Schlüssel-Stick verliere?</summary><div><p>Beim Installieren zeigt PrivOS einmal einen Notfall-Code. Auf Papier geschrieben öffnet er die Platte ohne den Stick, und in den Einstellungen kannst du jederzeit einen zweiten Stick machen. Sind Stick und Code beide weg, sind die Daten weg: Dann kann niemand helfen.</p></div></details>

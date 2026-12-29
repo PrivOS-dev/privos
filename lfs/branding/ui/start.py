@@ -3,7 +3,7 @@ you choose Desktop, Terminal or Gateway with the arrow keys. Runs as root on tty
 stage2/82-start.sh) and hands the console over to `login` / `agetty` when you have chosen.
 
 Safety: whatever goes wrong here ends in the plain text login (fallback()), never in a dead console."""
-import ctypes, glob, hmac, os, socket, subprocess, sys, termios, time
+import ctypes, fcntl, glob, hmac, os, socket, struct, subprocess, sys, termios, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fbui
@@ -45,6 +45,7 @@ LAST = '/var/lib/privos/start-last'
 LAST_RAM = RUN + '/start-last'            # the Private session is only remembered here (RAM), see remember_choice()
 NOLOGIN = '/run/nologin'
 LIVE_MARK = '/etc/privos/live'              # this system is also the installation medium (made by stage2/85-install.sh)
+ISO = '/run/initramfs/privos/medium'        # it was started from the ISO: nothing is kept (iso/init)
 INSTALLER = '/usr/sbin/privos-install'
 MIN_PW = 6
 ACCOUNTS = ('root', 'user')
@@ -82,6 +83,8 @@ STR = {
         'boot_slow': 'Starting is taking long. Esc  shows the text console',
         'install': 'Install', 'install_sub': 'Put PrivOS on a disk of this computer.',
         'welcome_i': 'Press I to install PrivOS on a disk instead.',
+        'welcome_iso': 'This is PrivOS from the ISO: nothing is kept, everything you do here is gone when the computer is switched off. '
+                       'To try it, choose two passwords for this time: one for root (the administrator) and one for user.',
         'inst_crashed': 'The installer stopped unexpectedly.',
     },
     'de': {
@@ -116,6 +119,8 @@ STR = {
         'boot_slow': 'Der Start dauert lange. Esc  zeigt die Textkonsole',
         'install': 'Installieren', 'install_sub': 'PrivOS auf einer Festplatte dieses Computers installieren.',
         'welcome_i': 'Mit I installierst du PrivOS stattdessen auf einer Festplatte.',
+        'welcome_iso': 'Das ist PrivOS von der ISO: Nichts bleibt gespeichert, nach dem Ausschalten ist alles weg, was du hier machst. '
+                       'Zum Ausprobieren wählst du zwei Passwörter für dieses Mal: eins für root (den Administrator) und eins für user.',
         'inst_crashed': 'Der Installer ist unerwartet beendet worden.',
     },
 }
@@ -877,11 +882,83 @@ def prepare_private(ui):
     return ''
 
 
-def power(ui, what, dry):
+# ---- the end. PrivOS can run from a stick or a disc that somebody has taken out by then: the last page of the installer asks for exactly that
+LIBC = ctypes.CDLL(None)
+
+
+def hold():
+    """Keeps all of this program in memory (mlockall, MCL_CURRENT): when the medium is out, nothing can be read from it any more"""
+    LIBC.mlockall(1)
+
+
+def medium():
+    """'major:minor' of the device that PrivOS runs from: the ISO, the stick that it lies on as a file, or the partition of the disk image"""
+    try:
+        with open('/proc/self/mountinfo') as f:
+            dev = {l.split()[4]: l.split()[2] for l in f}
+    except OSError:
+        return ''
+    return dev.get(os.path.dirname(ISO) + '/stick') or dev.get(ISO) or dev.get('/', '')
+
+
+def drive(dev):
+    return os.open('/dev/sr' + dev[3:], os.O_RDONLY | os.O_NONBLOCK)
+
+
+def medium_out(dev):
+    """has it been taken out? A stick is gone then; the drive of a disc stays, and says that it is empty or open"""
+    if not dev or dev.startswith('0:'):
+        return False
+    if not os.path.exists('/sys/dev/block/' + dev):
+        return True
+    try:
+        if dev.startswith('11:'):
+            fd = drive(dev)
+            try:
+                return fcntl.ioctl(fd, 0x5326, 0x7fffffff) in (1, 2)         # CDROM_DRIVE_STATUS: CDS_NO_DISC, CDS_TRAY_OPEN
+            finally:
+                os.close(fd)
+    except OSError:
+        pass
+    return False
+
+
+def take_out(dev):
+    """Opens the drive of the disc; a virtual machine takes the ISO out of it. The kernel refuses that (CDROMEJECT) while something on the disc is in use, so the
+    drive is asked directly (SG_IO): not to lock its door any more, then to open it. -> did it?"""
+    done = False
+    sense = ctypes.create_string_buffer(32)
+    try:
+        fd = drive(dev)
+        try:
+            for cmd in (b'\x1e\0\0\0\0\0', b'\x1b\0\0\0\2\0'):
+                c = ctypes.create_string_buffer(cmd, 6)
+                h = bytearray(struct.pack('iiBBHIPPPIIiPBBBBHHiII4x', ord('S'), -1, 6, 32, 0, 0, 0, ctypes.addressof(c), ctypes.addressof(sense), 10000, *[0] * 12))
+                fcntl.ioctl(fd, 0x2285, h)
+                done = h[64] == 0 and h[68:72] == bytes(4)                  # what the drive says (status), the host adapter and the driver
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    return done
+
+
+def end(what, installed=False):
+    """Restarts the computer or switches it off. The usual way needs programs (systemctl, and those that systemd starts at the end). When the medium is out, the
+    kernel does it alone: whatever is mounted has been written then. installed: this is the end of the installer. A disc comes out of its drive then, because many
+    computers would start from it again, and there the installer would be once more."""
+    dev = medium()
+    if medium_out(dev) or installed and dev.startswith('11:') and take_out(dev):
+        os.sync()
+        LIBC.reboot(0x01234567 if what == 'restart' else 0x4321fedc)          # (RB_AUTOBOOT, RB_POWER_OFF; it does not come back)
+    subprocess.run(['/usr/bin/systemctl', 'reboot' if what == 'restart' else 'poweroff'])
+
+
+def power(ui, what, dry, installed=False):
     """Restart or power off, with a word on the screen."""
     ui.message(ui.T('restarting' if what == 'restart' else 'powering_off'))
     if not dry:
-        subprocess.run(['/usr/bin/systemctl', 'reboot' if what == 'restart' else 'poweroff'])
+        end(what, installed)
         time.sleep(60)
 
 
@@ -889,6 +966,7 @@ def run_installer(ui):
     """The installer screens (install_ui.py). -> 'restart' | 'poweroff' | 'back'"""
     try:
         import install_ui
+        hold()
         return install_ui.run(ui)
     except Exception:
         import traceback
@@ -965,12 +1043,12 @@ def main(argv):
         todo = [a for a in ACCOUNTS if needs_password(a)]
         if todo:
             while True:
-                r = ui.run(Welcome(ui, installer=True))
+                r = ui.run(Welcome(ui, b_key='welcome_iso' if os.path.isdir(ISO) else 'welcome_b', installer=True))
                 if r != 'install':
                     break
                 out = run_installer(ui)
                 if out in ('restart', 'poweroff'):
-                    power(ui, out, dry)
+                    power(ui, out, dry, True)
                     return out
             for acct in todo:
                 ui.run(PasswordPage(ui, acct))
@@ -990,7 +1068,7 @@ def main(argv):
             if choice == 'install':
                 out = run_installer(ui)
                 if out in ('restart', 'poweroff'):
-                    power(ui, out, dry)
+                    power(ui, out, dry, True)
                     return out
                 continue
             if choice == 'terminal':

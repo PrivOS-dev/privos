@@ -1,7 +1,14 @@
 # Installing PrivOS
 
-PrivOS starts from a USB stick (or a virtual disk) and can then install itself on the disk of your computer. You can also just
+PrivOS starts from a USB stick, a DVD or in a virtual machine, and can then install itself on the disk of your computer. You can also just
 use it from the stick. Nothing is changed on your computer until the last page of the installer says so.
+
+It comes in two forms, with the same system inside:
+
+- **The ISO** is for trying PrivOS and for installing it. The medium is never written to: what you do in PrivOS lives in memory and is gone when
+  the computer is switched off (except on a disk that you installed it on). It asks for the two passwords at every start.
+- **The disk image** is for a stick that you want to go on using. It keeps what you do, like an installed system, and uses the whole stick.
+  It can install PrivOS, too.
 
 ## What you need
 
@@ -10,17 +17,20 @@ use it from the stick. Nothing is changed on your computer until the last page o
 - **Secure Boot must be off to start the stick and to install.** The stick is not signed by a company whose keys your computer has. On the
   installed system you can turn it on again, with keys of your own: see *Secure Boot* below. *Careful with Windows:* when you turn Secure
   Boot off, Windows with BitLocker (also "device encryption") may ask for its recovery key at the next start. Have the key ready first.
-- At least **2 GB of RAM** (the desktop itself needs about 440 MB). 4 GB or more is comfortable.
-- A USB stick of **8 GB or more** (everything on it is erased). To *install*: a disk of at least **10 GiB**, or, next to other systems,
-  8 GiB or more of free space on a disk.
+- At least **2 GB of RAM** (the desktop itself needs about 440 MB). 4 GB or more is comfortable, above all with the ISO: whatever you save there
+  takes up memory (at most half of it).
+- A USB stick (everything on it is erased): **2 GB or more** for the ISO, **8 GB or more** for the disk image. To *install*: a disk of at least
+  **10 GiB**, or, next to other systems, 8 GiB or more of free space on a disk.
 
-## 1. Get the image and check it
+## 1. Get PrivOS and check it
 
-The newest release is on the [download page](https://privos-dev.github.io/privos/#download). It has these files (the names carry the version); you need only the first one:
+The newest release is on the [download page](https://privos-dev.github.io/privos/#download). It has these files (the names carry the version); you need only one
+of the first two:
 
 | File | What |
 |---|---|
-| `privos-VERSION-x86_64.img.zst` | the disk image (BIOS and UEFI in one), packed with zstd (`zstd -d` unpacks it) |
+| `privos-VERSION-x86_64.iso` | the ISO (BIOS and UEFI in one): to try PrivOS and to install it |
+| `privos-VERSION-x86_64.img.zst` | the disk image (BIOS and UEFI in one), packed with zstd (`zstd -d` unpacks it): for a stick that keeps everything |
 | `privos-VERSION-build-tree.tar.zst` | the build tree: the recipes, scripts and configuration the image was built from |
 | `privos-VERSION-x86_64.update`, `UPDATE`, `UPDATE.sig` | for a PrivOS that is installed already: *Settings > Updates* gets them by itself |
 | `sources/` | every source archive of what is in the image (see `THIRD-PARTY.md`); on GitHub they lie next to the other files, without a folder |
@@ -34,28 +44,56 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 ## 2. Write it to a USB stick
 
-**On Linux**, the image comes with its own tool, which only offers sticks (never your system disk), checks the checksum, shows what
+(For a virtual machine you need no stick: see the next section.)
+
+**On Linux**, PrivOS comes with its own tool, which only offers sticks (never your system disk), checks the checksum, shows what
 it is going to erase and asks you to type the name of the stick:
 
 ```bash
-sudo python3 privos-flash privos-VERSION-x86_64.img.zst         # the tool is in the repository: lfs/branding/bin/privos-flash
+sudo python3 privos-flash privos-VERSION-x86_64.iso         # the tool is in the repository: lfs/branding/bin/privos-flash
 ```
 
-Everything else works too, as long as the image is written *as it is* ("DD mode", not "ISO mode"):
+Everything else works too, as long as the file is written *as it is* ("DD mode"):
 
-- **Windows:** [Rufus](https://rufus.ie) (choose "DD Image" when it asks) or balenaEtcher. Unpack the `.zst` first (7-Zip 24+ can).
-- **macOS:** balenaEtcher, or `zstd -dc privos-VERSION-x86_64.img.zst | sudo dd of=/dev/rdiskN bs=4m` (find N with `diskutil list`).
-- **Linux without the tool:** `zstd -dc privos-VERSION-x86_64.img.zst | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress`
+- **Windows:** [Rufus](https://rufus.ie) (choose "DD Image" when it asks) or balenaEtcher.
+- **macOS:** balenaEtcher, or `sudo dd if=privos-VERSION-x86_64.iso of=/dev/rdiskN bs=4m` (find N with `diskutil list`).
+- **Linux without the tool:** `sudo dd if=privos-VERSION-x86_64.iso of=/dev/sdX bs=4M conv=fsync status=progress`
   (**check X twice**: dd writes where you tell it).
 
-The first start grows the system to the whole stick.
+**The disk image** is written in the same way. It is packed: `privos-flash` unpacks it by itself, and so does
+`zstd -dc privos-VERSION-x86_64.img.zst | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress`; for Rufus and balenaEtcher unpack the `.zst` first
+(7-Zip 24 or newer can). The first start grows the system to the whole stick.
+
+**Is the stick fine?** The boot menu of the ISO has an entry *Check this medium for damage, then start PrivOS*. It compares everything on the stick
+with its checksums, which takes a minute or two.
+
+A program that takes the ISO apart and copies its files to a stick with FAT32 (Rufus calls that "ISO mode") makes a stick that starts on computers
+with UEFI only.
+
+Programs that put several ISOs on one stick (Ventoy): PrivOS also finds its ISO as a file among others, on a stick with exFAT or FAT32. That is tested, but nobody has
+tried it with Ventoy itself yet.
+
+## Or: in a virtual machine
+
+Make a machine for a 64-bit Linux with 3 GB of RAM or more and an empty disk of 12 GB or more (without a disk you can try PrivOS, but not install it), put the
+ISO into its DVD drive and start it. BIOS and EFI both work. With QEMU:
+
+```bash
+truncate -s 20G privos-disk.img
+qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 3G -cdrom privos-VERSION-x86_64.iso -drive file=privos-disk.img,format=raw,if=virtio -vga std -nic user
+```
+
+Once PrivOS is installed, the same command starts it from the disk. Only QEMU/KVM was tested; VirtualBox and VMware should work, but nobody has tried them yet.
+The disk image is for virtual machines, too: unpacked, it *is* a disk (`format=raw`).
 
 ## 3. Start from the stick
 
 Switch the computer on and open the **boot menu** (usually F12, F11, F10, F9 or Esc; Option on a Mac; some laptops Fn+F12). Pick the stick.
 If it appears twice, once as "UEFI: ..." and once without, take the UEFI one on a UEFI computer.
 
-PrivOS shows a loading screen and, on the very first start, asks you to choose the passwords of `root` and of `user` (nothing is set for
+The ISO shows its menu first; the first entry starts by itself after 8 seconds. (The disk image and an installed PrivOS start without a menu.)
+
+PrivOS shows a loading screen and, on the very first start (from the ISO: every time), asks you to choose the passwords of `root` and of `user` (nothing is set for
 you, there are no default passwords). Then the **start screen** appears with its cards:
 
 | Card | |
@@ -66,11 +104,11 @@ you, there are no default passwords). Then the **start screen** appears with its
 | Private | a guest desktop that lives in RAM only; everything is gone when you leave it |
 | **Install** | installs PrivOS on a disk of this computer |
 
-Move with the arrow keys, Enter starts a card.
+Move with the arrow keys, Enter starts a card. If you only want to install, press **I** on the first page: the passwords for the stick are not needed then.
 
-**If the screen stays black or garbled:** restart and, in the boot menu (hold Shift, or press Esc, while the PrivOS menu shows), choose
-*PrivOS (safe graphics)*. It uses the simple screen of the firmware instead of the graphics driver. PrivOS also switches to it by itself
-once, when it finds a graphics card but no picture. After it is up, `privos-hwinfo -o report.txt` writes a report of your hardware (no
+**If the screen stays black or garbled:** restart and choose *PrivOS (safe graphics)* in the menu of PrivOS (with the disk image: hold Shift, or press Esc,
+when PrivOS starts, to see the menu). It uses the simple screen of the firmware instead of the graphics driver. The disk image and an installed PrivOS also switch
+to it by themselves once, when they find a graphics card but no picture; the ISO cannot remember that for the next start. After it is up, `privos-hwinfo -o report.txt` writes a report of your hardware (no
 serial numbers, no addresses, no names; you decide whom to send it to).
 
 ## 4. Install

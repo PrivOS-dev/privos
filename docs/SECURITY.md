@@ -50,6 +50,8 @@ PrivOS tries to make this true:
   chat app that is exploited then cannot read `~/.ssh` or talk to the root helper sockets. It restricts the program and what it
   starts, nothing else, and only for programs started through it or through a launcher entry that was set up for it (`docs/BOX.md`).
 - The *Private* session keeps its home directory, `/tmp` and `/var/tmp` in RAM and erases them when you leave it.
+- Started from the ISO, PrivOS writes to no disk at all: every change lies in memory, and so does swap (compressed). A test starts it next to a disk that has a swap
+  partition and another Linux on it, and compares that disk and the medium byte by byte afterwards.
 - The disk can be encrypted (LUKS2) by the installer: with a passphrase, with a USB stick as the key, or with both ([INSTALL.md](INSTALL.md)). The chip of the
   computer (TPM 2.0) can hold a part of the key.
 - With Secure Boot, turned on in the settings, the computer starts only what your PrivOS has signed, with keys that it has made itself.
@@ -65,6 +67,8 @@ What it does **not** do:
 - The browser is Zen (built on Firefox), **not the Tor Browser** (see *The web browser*): its traffic goes through Tor, but it does not make you look
   like other Tor users, and it does not put each site on a circuit of its own. A program that you run can identify you by what it
   sends (a name, an account, a fingerprint) whatever network it uses.
+- The ISO keeps nothing, and that includes Tor's entry guards: it chooses new ones at every start. An installed PrivOS stays with its guards for months, which
+  protects better against somebody who runs many relays. For everyday use install it, or put the disk image on a stick.
 - **Secure Boot is off until you turn it on.** Without it whoever can touch the computer can change what it starts; with disk
   encryption the data stay unreadable, but the boot files are not protected against that ("evil maid"). What it does not do is below.
 - The screen lock asks for your account password but is no protection against someone with physical access to a computer that is

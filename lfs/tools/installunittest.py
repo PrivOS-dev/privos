@@ -356,6 +356,39 @@ def text_stick_tests():
         tx.lang, tx.ask, tx.password, tx.I.backend, tx.I.stick.new_code, builtins.print = saved
 
 
+def end_tests():
+    """the last page says: take the medium out, then restart. How it does that (start.py, end()), with the medium still there and without it"""
+    import privos_install_text as tx
+    S = tx.I.S
+    saved = S.medium, S.medium_out, S.take_out, S.LIBC, S.subprocess.run, S.os.sync
+    did = []
+
+    class Kernel:
+        @staticmethod
+        def reboot(what):
+            did.append('kernel %x' % what)
+            raise SystemExit                                # (it does not come back)
+
+    def go(dev, out, opens, what, installed):
+        del did[:]
+        S.medium, S.medium_out, S.take_out = lambda: dev, lambda d: out, lambda d: did.append('open') or opens
+        try:
+            S.end(what, installed)
+        except SystemExit:
+            pass
+        return did[:]
+    S.LIBC, S.subprocess.run, S.os.sync = Kernel, lambda cmd, **k: did.append(' '.join(cmd[-2:]).split('/')[-1]), lambda: did.append('sync')
+    try:
+        for args, want in ((('8:0', False, None, 'restart', True), ['systemctl reboot']), (('8:0', True, None, 'restart', True), ['sync', 'kernel 1234567']),
+                           (('8:3', True, None, 'poweroff', False), ['sync', 'kernel 4321fedc']), (('11:0', False, True, 'restart', True), ['open', 'sync', 'kernel 1234567']),
+                           (('11:0', False, False, 'restart', True), ['open', 'systemctl reboot']), (('11:0', False, True, 'poweroff', False), ['systemctl poweroff']),
+                           (('11:0', True, None, 'poweroff', True), ['sync', 'kernel 4321fedc']), (('0:30', False, None, 'restart', True), ['systemctl reboot'])):
+            check(go(*args) == want, 'the end of the installer, %s: %s' % (args, did))
+    finally:
+        S.medium, S.medium_out, S.take_out, S.LIBC, S.subprocess.run, S.os.sync = saved
+    check(not S.medium_out('') and not S.medium_out('0:30') and S.medium_out('8:4095'), 'a stick that is not there any more')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='instunit-', dir=os.environ.get('FLASH_TMP')) as d:
         esp_tests(d)
@@ -364,6 +397,7 @@ def main():
     stick_tests()
     text_tests()
     text_stick_tests()
+    end_tests()
     print('installunittest: %d problem(s)' % len(bad))
     return 1 if bad else 0
 

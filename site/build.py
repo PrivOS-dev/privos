@@ -146,7 +146,8 @@ def read_release(folder, sizes=None):
         got = (sizes or {}).get(posixpath.basename(name))
         return got if isinstance(got, int) and got >= 0 else None
 
-    files = [{'name': img[0][1], 'sha': img[0][0], 'size': size(img[0][1]), 'what': 'dl_img'}]
+    iso = [(h, n) for h, n in entries if n == 'privos-%s-x86_64.iso' % version]                   # (a release may have one)
+    files = [{'name': n, 'sha': h, 'size': size(n), 'what': what} for what, (h, n) in [('dl_iso', x) for x in iso] + [('dl_img', img[0])]]
     if tree:
         files.append({'name': tree[0][1], 'sha': tree[0][0], 'size': size(tree[0][1]), 'what': 'dl_tree'})
     total = 0 if any(size(n) is None for _, n in src) else sum(size(n) for _, n in src)         # one unknown size: no total
@@ -202,7 +203,7 @@ def verify_html(rel, lang, fpr):
         out.append('<p>%s</p>' % t['verify_sources'])
     if rel['raw']:
         out.append('<p>%s</p>' % t['verify_ok'])
-        out.append('<pre class="cmd"><code>zstd -d %s\nsha256sum %s</code></pre>' % (esc(rel['files'][0]['name']), esc(rel['raw'][1])))
+        out.append('<pre class="cmd"><code>zstd -d %s\nsha256sum %s</code></pre>' % (esc(rel['raw'][1] + '.zst'), esc(rel['raw'][1])))
         out.append('<p><code class="hash">%s</code></p>' % rel['raw'][0])
     return '\n'.join(out)
 
@@ -249,6 +250,7 @@ class Site:
         return {
             'version': esc(v),
             'components': str(components()),
+            'iso_name': 'privos-%s-x86_64.iso' % v,
             'img_name': 'privos-%s-x86_64.img.zst' % v,
             'raw_name': 'privos-%s-x86_64.img' % v,
             'downloads': download_html(rel, lang, base, self.sources_url),
@@ -748,14 +750,14 @@ def cmd_check():
         rel = os.path.join(tmp, 'rel')
         os.makedirs(os.path.join(rel, 'sources'))
         v = '9.9.9'
-        names = ['privos-%s-x86_64.img.zst' % v, 'privos-%s-build-tree.tar.zst' % v, 'sources/a.tar.xz', 'sources/b.tar.gz']
+        names = ['privos-%s-x86_64.img.zst' % v, 'privos-%s-build-tree.tar.zst' % v, 'privos-%s-x86_64.iso' % v, 'sources/a.tar.xz', 'sources/b.tar.gz']
         lines = []
-        hashes = set()                                         # the checksums that the page must show: image, build tree, the unpacked image
+        hashes = set()                                         # the checksums that the page must show: image, build tree, ISO, the unpacked image
         for i, n in enumerate(names):
             with open(os.path.join(rel, n), 'wb') as f:
                 f.write(b'x' * (1000 * (i + 1) * 1000))
             h = hashlib.sha256(b'file%d' % i).hexdigest()
-            if i < 2:
+            if i < 3:
                 hashes.add(h)
             lines.append('%s  %s' % (h, n))
         raw = hashlib.sha256(b'raw').hexdigest()
@@ -766,8 +768,14 @@ def cmd_check():
         out2 = os.path.join(tmp, 'b')
         Site(out2, rel, 'https://example.org/releases/v%s' % v, False, 'https://example.org/privos/', 'https://example.org/privos/code', '0123 4567 89AB CDEF', preview=True).run()
         check_tree(out2, hashes, problems, 'release:')
-        if 'https://example.org/releases/v%s/privos-%s-x86_64.img.zst' % (v, v) not in read(os.path.join(out2, 'index.html')):
-            problems.append('release: the download link does not use --base-url')
+        page = read(os.path.join(out2, 'index.html'))
+        at = [page.find('"https://example.org/releases/v%s/privos-%s-x86_64.%s"' % (v, v, x)) for x in ('iso', 'img.zst')]
+        if min(at) < 0:
+            problems.append('release: the download links do not use --base-url')
+        elif at[0] > at[1]:
+            problems.append('release: the ISO is not the first file of the table')
+        if 'zstd -d privos-%s-x86_64.img.zst' % v not in page:
+            problems.append('release: the check after unpacking does not name the image')
         for need in ('rel="canonical"', 'hreflang="de"', 'og:image'):
             if need not in read(os.path.join(out2, 'index.html')):
                 problems.append('release: --site-url did not make %s' % need)
@@ -785,14 +793,14 @@ def cmd_check():
         os.makedirs(rel2)
         for n in ('SHA256SUMS', 'SHA256SUMS.asc'):
             shutil.copy(os.path.join(rel, n), os.path.join(rel2, n))
-        sizes = {'privos-%s-x86_64.img.zst' % v: 783000000, 'privos-%s-build-tree.tar.zst' % v: 7600000, 'a.tar.xz': 5000000, 'b.tar.gz': 3000000}
+        sizes = {'privos-%s-x86_64.iso' % v: 1093000000, 'privos-%s-x86_64.img.zst' % v: 783000000, 'privos-%s-build-tree.tar.zst' % v: 7600000, 'a.tar.xz': 5000000, 'b.tar.gz': 3000000}
         out4 = os.path.join(tmp, 'e')
         host = 'https://example.org/privos/releases'
         Site(out4, rel2, host + '/download/v%s' % v, False, 'https://example.org/privos/', 'https://example.org/privos/code', None,
              preview=True, sizes=sizes, sources_url=host + '/tag/v%s' % v).run()
         check_tree(out4, hashes, problems, 'release on a code host:')
         page = read(os.path.join(out4, 'index.html'))
-        for need, why in (('783 MB', 'the size of the image from --sizes'), ('8 MB', 'the total of the sources from --sizes'),
+        for need, why in (('783 MB', 'the size of the image from --sizes'), ('1.09 GB', 'the size of the ISO from --sizes'), ('8 MB', 'the total of the sources from --sizes'),
                           ('href="%s/tag/v%s"' % (host, v), 'the link of the sources to --sources-url'),
                           ('https://example.org/privos/code/issues', 'the link to the issues')):
             if need not in page:

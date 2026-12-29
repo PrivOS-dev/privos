@@ -45,6 +45,7 @@ python3 -I tools/pick-firmware.py rootfs \
 ./stage2.sh config          # the PrivOS layer: users, network modes, hardening, session, shell, installer, helpers
 ./stage2.sh stage           # the image tree, without build leftovers
 IMG=privos-new.img STAGE=stage ./mkimage.sh 5G     # a bootable hybrid image (BIOS + UEFI), under a NEW name
+./mkiso.sh privos-new.iso   # the same system as an ISO (needs xorriso and mksquashfs)
 ```
 
 Each `stage3.sh` set is resumable and can be repeated. The sources of stages A to L are listed with their addresses in
@@ -64,6 +65,11 @@ being rebuilt in place.
 
 The size you give `mkimage.sh` is only the size of the disk file (5 GiB holds the system - 2.9 GiB of files - with more than 1 GB left free after the first start; 4 GiB would be too small
 with the browser in it. An image that size still fits on every "8 GB" USB stick); the root file system grows to the whole disk at the first start.
+
+**The ISO** (`mkiso.sh`) holds the same tree, packed into one file (squashfs). `iso/init` puts it together at the start: the packed system, over it the few files that
+have to be different on the ISO (`fstab`, a mark for the installer), and on top a layer in memory that takes every change. The installer copies the system without
+these differences. The folder also has the boot menu, and `iso/files` lists the programs of PrivOS that know about the ISO: when they are newer in this folder than in the
+tree, the ISO gets the newer ones. The same tree gives the same ISO, bit by bit.
 
 ## Reproducibility
 
@@ -93,6 +99,7 @@ Run a single test by hand on a disposable copy (`cp --reflink=always`):
 | `testall.py` | runs all of the tests below (a list of them: `--list`) |
 | `tornettest.py` | **not** part of `testall.py`, because it needs the real internet and your line: a VM on the real Tor network (Zen, an onion site, cable out and in, wrong clocks), and every packet that left the VM is checked against Tor's own lists of relays |
 | `boottest.py` | the image boots by BIOS and UEFI from virtio, NVMe, SATA and USB disks; safe mode; the root file system grows |
+| `isotest.py`, `isocheck.py` | the ISO: every way to start from it (DVD, stick, a stick to which only its files were copied; BIOS and UEFI), its menu, the check of the medium, a damaged medium, a missing one, too little memory, the desktop, and that nothing is ever written to it. `isocheck.py` reads the file without starting it and compares every file of PrivOS on it with the tree or with the update file of the release. `starttest.py` and `installtest.py` take the ISO in place of the image, too |
 | `installtest.py` | the installer, scenario by scenario: wipe, use free space next to a (fake) Windows and a fake systemd-boot, manual partitions, encrypted root, refused plans; the protective MBR afterwards; where the UEFI boot entry ends up in the boot order |
 | `installuitest.py` | the graphical installer driven by key presses; it compares the screens pixel by pixel with what `branding/ui` draws now, so the image has to be built from the current tree |
 | `starttest.py`, `uipreview.py` | the start screen (pixel by pixel against renders made on the host), the Private session |
@@ -142,7 +149,7 @@ Run a single test by hand on a disposable copy (`cp --reflink=always`):
 python3 -I lfs/tools/release.py check                 # scrub the files that would be published
 python3 -I lfs/tools/release.py export ~/privos-src   # copy exactly those files into a NEW folder (and scrub the copy)
 python3 -I lfs/tools/release.py image lfs/privos-new.img   # read a finished image: your private words, the build computer's kernel release
-python3 -I lfs/tools/release.py dist lfs/privos-new.img 0.1.0   # dist/: image (.img.zst), build tree, source archives, SHA256SUMS
+python3 -I lfs/tools/release.py dist lfs/privos-new.img 0.1.0   # dist/: image (.img.zst), ISO (when lfs/privos-new.iso is there), build tree, source archives, SHA256SUMS
 ```
 
 **Updates.** An installed PrivOS can download a new release by itself when somebody asks it to (*Settings > Updates*, [UPDATE.md](UPDATE.md)). For
@@ -157,7 +164,7 @@ address to `lfs/branding/update/`, from where they get into every image and into
 PrivOS accepts another update from you. Then build the image together with its update file, and let `dist` sign the description:
 
 ```bash
-cd lfs && IMG=privos-new.img UPDATE=privos-new.update STAGE=stage ./mkimage.sh 5G
+cd lfs && IMG=privos-new.img UPDATE=privos-new.update STAGE=stage ./mkimage.sh 5G && ./mkiso.sh privos-new.iso
 python3 -I tools/release.py dist privos-new.img 0.1.0 --notes notes.txt     # one line for each thing that is new; asks for the passphrase
 ```
 

@@ -6,6 +6,7 @@
 /lfs/book/
 /lfs/tmp-*/
 /lfs/*.img
+/lfs/*.iso
 /lfs/*.update
 /lfs/*.log
 /lfs/*.png

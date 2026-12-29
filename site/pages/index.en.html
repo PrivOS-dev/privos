@@ -55,7 +55,7 @@
 <section class="block" id="download">
 <div class="wrap">
 <h2>Download</h2>
-<p class="sub">PrivOS {{version}} comes as one <strong>disk image</strong>, not as an ISO. The image does what an ISO is for here: it starts on BIOS and UEFI computers, runs from a USB stick or inside a virtual machine, and installs itself to a disk with its <em>Install</em> card.</p>
+<p class="sub">PrivOS {{version}} comes in two forms, with the same system inside. The <strong>ISO</strong> is for trying PrivOS and for installing it. The <strong>disk image</strong> is for a USB stick that you want to go on using: it keeps what you do. Both start on BIOS and UEFI computers and in virtual machines.</p>
 {{downloads}}
 <div class="note warn"><p><strong>Before you start:</strong> Secure Boot has to be off to start the stick and to install (the installed system can use it afterwards, with keys of its own). If Windows uses BitLocker, have its recovery key ready before you switch Secure Boot off.</p></div>
 {{verify}}
@@ -69,33 +69,37 @@
 <div class="ways">
 <div class="way">
 <h3>In a virtual machine (QEMU)</h3>
-<p>The quickest way to try it. <strong>Keep your own copy</strong>: everything you do inside is written to this file.</p>
-<pre class="cmd"><code>zstd -d {{img_name}} -o privos.img
+<p>The quickest way to try it. The first command makes an empty disk, on which you can install PrivOS. Until you do that, nothing is kept: when you switch the machine off, everything you did in it is gone.</p>
+<pre class="cmd"><code>truncate -s 20G privos-disk.img
 qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 3G \
-  -drive file=privos.img,format=raw,if=virtio \
+  -cdrom {{iso_name}} \
+  -drive file=privos-disk.img,format=raw,if=virtio \
   -vga std -nic user</code></pre>
-<p class="muted">With a second, empty disk of 12 GiB or more you can try the installer. <code>-vga std</code> exists in every QEMU, but the screen keeps its size when you resize the window; with the virtio graphics device (<code>-device virtio-vga</code>) it follows the window. Some distributions ship that device as a separate package, and QEMU says &ldquo;not a valid device model name&rdquo; when it is missing. On Windows or macOS, QEMU has other accelerators (<code>-accel whpx</code>, <code>-accel hvf</code>, with <code>-cpu max</code>); only KVM was tested.</p>
+<p class="muted">Once PrivOS is installed, the same command starts it from the disk. <code>-vga std</code> exists in every QEMU, but the screen keeps its size when you resize the window; with the virtio graphics device (<code>-device virtio-vga</code>) it follows the window. Some distributions ship that device as a separate package, and QEMU says &ldquo;not a valid device model name&rdquo; when it is missing. On Windows or macOS, QEMU has other accelerators (<code>-accel whpx</code>, <code>-accel hvf</code>, with <code>-cpu max</code>); only KVM was tested.</p>
 </div>
 <div class="way">
 <h3>VirtualBox, VMware, virt-manager</h3>
-<p>These want the disk in their own format. Convert the unpacked image (<code>qemu-img</code> is part of QEMU):</p>
-<pre class="cmd"><code>qemu-img convert -f raw -O vdi   privos.img privos.vdi    # VirtualBox
-qemu-img convert -f raw -O vmdk  privos.img privos.vmdk   # VMware
-qemu-img convert -f raw -O qcow2 privos.img privos.qcow2  # virt-manager, Boxes</code></pre>
-<p class="muted">Make a 64-bit Linux machine with 2 GB of RAM or more and use the converted file as its disk (BIOS or EFI both work). These programs were <strong>not tested</strong>; only QEMU/KVM was.</p>
+<p>Make a new machine for a 64-bit Linux, with 3 GB of RAM or more and an empty disk of 12 GB or more. Put the ISO into its DVD drive and start it. BIOS and EFI both work.</p>
+<p class="muted">These programs were <strong>not tested</strong>; only QEMU/KVM was. To use the disk image there instead, unpack it and convert it into their own format: <code>qemu-img convert -f raw -O vdi privos.img privos.vdi</code> for VirtualBox, <code>vmdk</code> instead of <code>vdi</code> for VMware.</p>
 </div>
 <div class="way">
 <h3>On a real computer (USB stick)</h3>
-<p>You need a stick of 8 GB or more; <strong>everything on it is erased</strong>. Write the image <em>as it is</em> (&ldquo;DD mode&rdquo;), not as an ISO.</p>
+<p>You need a stick of 2 GB or more; <strong>everything on it is erased</strong>. Write the ISO <em>as it is</em> (&ldquo;DD mode&rdquo;).</p>
+<pre class="cmd"><code>sudo dd if={{iso_name}} of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
+<p class="muted">Check <code>X</code> twice: <code>dd</code> writes where you tell it. On Windows use <a href="https://rufus.ie" rel="noopener noreferrer">Rufus</a> (choose &ldquo;DD Image&rdquo; when it asks), on macOS balenaEtcher or <code>dd</code>. Then start the computer from the stick (boot menu: often F12, F11, F10, F9 or Esc). <a href="@/docs/install.html">All the details</a>.</p>
+</div>
+<div class="way">
+<h3>On a stick that keeps everything</h3>
+<p>Take the disk image. PrivOS then lives on the stick, with your accounts, files, apps and settings, and uses all of it. You need 8 GB or more; <strong>everything on the stick is erased</strong>.</p>
 <pre class="cmd"><code>zstd -dc {{img_name}} | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
-<p class="muted">Check <code>X</code> twice: <code>dd</code> writes where you tell it. On Windows use <a href="https://rufus.ie" rel="noopener noreferrer">Rufus</a> (choose &ldquo;DD Image&rdquo;) after unpacking the <code>.zst</code> (7-Zip 24 or newer can). On macOS use balenaEtcher or <code>dd</code>. Then start the computer from the stick (boot menu: often F12, F11, F10, F9 or Esc). <a href="@/docs/install.html">All the details</a>.</p>
+<p class="muted">On Windows and macOS unpack the <code>.zst</code> first (7-Zip 24 or newer can), then write it as above. In a virtual machine the unpacked image is the disk.</p>
 </div>
 </div>
 <h3>The first start</h3>
 <ol class="steps">
-<li>PrivOS shows a loading screen and asks you to choose the passwords of <code>root</code> and <code>user</code>. There are no default passwords.</li>
+<li>PrivOS shows a loading screen and asks you to choose the passwords of <code>root</code> and <code>user</code>. There are no default passwords. The ISO asks at every start, because it keeps nothing.</li>
 <li>The start screen offers its cards: <strong>Desktop</strong> (everything through Tor), <strong>Terminal</strong>, <strong>Gateway</strong> (the Tor control centre), <strong>Private</strong> (lives in RAM only) and, on an installation medium, <strong>Install</strong>.</li>
-<li>Use it from the stick or the VM as it is, or choose <strong>Install</strong>: erase a disk, use free space next to Windows, or partition by hand, with optional disk encryption. The last page tells you what will happen, and nothing changes before you confirm it.</li>
+<li>Use it as it is, or choose <strong>Install</strong>: erase a disk, use free space next to Windows, or partition by hand, with optional disk encryption. The last page tells you what will happen, and nothing changes before you confirm it.</li>
 </ol>
 <p>If the screen stays black, restart and pick <em>PrivOS (safe graphics)</em> in the boot menu. <code>privos-hwinfo</code> writes a hardware report without serial numbers or addresses that you can share.</p>
 </div>
@@ -122,7 +126,7 @@ qemu-img convert -f raw -O qcow2 privos.img privos.qcow2  # virt-manager, Boxes<
 <h2>Questions</h2>
 <details><summary>Does PrivOS make me anonymous?</summary><div><p>Not by itself. PrivOS makes sure that what the system sends goes through Tor, and that nothing leaves by accident. It cannot stop a program from telling a website who you are, and Tor does not protect against someone who can watch both ends of a connection. There has been no independent security review. Read the <a href="@/docs/security.html">security policy</a>.</p></div></details>
 <details><summary>Is it like Tails or Whonix?</summary><div><p>They are mature projects that many people have reviewed for years. PrivOS is new, the work of one person, and has had no such review. If your safety depends on your tools, use a system with a long public record.</p></div></details>
-<details><summary>Why is there no ISO?</summary><div><p>The disk image does everything an ISO would do here: it boots on BIOS and UEFI computers, runs from a USB stick or in a VM, and installs itself to a disk. It also grows to the size of your disk at the first start. Write it to a stick in DD mode (Rufus asks for it) and it behaves like an installation medium.</p></div></details>
+<details><summary>The ISO or the disk image: which one do I need?</summary><div><p>The <strong>ISO</strong>, if you want to try PrivOS or install it. There is nothing to unpack, it fits on a small stick and into the DVD drive of any virtual machine, and it never changes: what you do lives in memory and is gone when the computer is switched off. The <strong>disk image</strong>, if PrivOS is to live on the stick: it keeps your accounts, files and apps and grows to the size of the stick at the first start. The system is the same in both, and so is what the installer puts on your disk.</p></div></details>
 <details><summary>Voice calls and games do not work over Tor. What then?</summary><div><p>Set up a VPN (<em>Settings &gt; VPN</em>) and give the app the VPN instead of Tor (<em>Settings &gt; Apps</em>). It asks for root's password, and only this app leaves Tor. The servers it talks to see the address of the VPN. There is no way out with your own address: without a VPN such an app has no internet.</p></div></details>
 <details><summary>Can I share my screen in Discord?</summary><div><p>Yes, with sound. Install Discord from Flathub in the <em>Apps</em> window and give it the VPN, because calls do not work over Tor. When it wants to show your screen, PrivOS asks which screen or window it may see, and a red sign in the bar stays as long as somebody watches. Notifications and the open vault stay black for the others. It was tested with a program that asks the way Discord does, not with Discord itself. The browser of PrivOS cannot do it: WebRTC is off there.</p></div></details>
 <details><summary>What happens when I lose the key stick?</summary><div><p>While you install, PrivOS shows an emergency code once. Written down on paper, it opens the disk without the stick, and in Settings you can make a second stick at any time. If the stick and the code are both gone, the data is gone: nobody can help then.</p></div></details>

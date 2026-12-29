@@ -45,6 +45,7 @@ STATE = '/var/lib/privos-update'                          # root's: `offer`, the
 FETCH = 'privos-update-fetch@%s.service'                  # the only part that speaks to the network (fetch.py), with no rights
 TOLD = '/run/privos-update/state'                         # what it says: how far it is, or what went wrong
 SOCKET = '/run/privos/update.sock'
+ISO = '/run/initramfs/privos/medium'                      # started from the ISO (iso/init): what is changed is only in the memory
 
 
 class Stop(Exception):
@@ -853,6 +854,11 @@ def alone(wait=False):
         yield
 
 
+def not_from_iso():
+    if os.path.isdir(ISO):
+        raise Stop('this PrivOS was started from the ISO, where nothing can be changed: install it on a disk, or load the new ISO', 'iso')
+
+
 def go_back(system):
     b, now = system.builds(), system.running()
     if not b['other']:
@@ -963,6 +969,8 @@ def answer(q, system):
         raise Stop('not in the Private session', 'private')
     if op == 'check':
         return check(system)
+    if op in ('get', 'install'):
+        not_from_iso()
     if op == 'get':
         get(system)
     elif op == 'stop':
@@ -1118,6 +1126,7 @@ def main():
     told = came = ''
     with alone(wait=a.do not in ('install', 'back', 'clean')):
         if a.do == 'install':
+            not_from_iso()
             came = install(s, a)
         elif a.do == 'back':
             told = go_back(s)

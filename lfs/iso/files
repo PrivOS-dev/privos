@@ -1,0 +1,9 @@
+# Files of PrivOS that know about the ISO: where they are in the source, and where in the system (stage2/*.sh copies them there as they are).
+# mkiso.sh compares them with the tree it gets. A system that was built before they were changed gets the new ones on the ISO, laid over it (/privos/live.squashfs),
+# and stays what it is; an installed PrivOS gets those of its own version (branding/install/privos_install.py).
+branding/install/privos_install.py    usr/lib/privos/install/privos_install.py
+branding/install/privos_install_text.py  usr/lib/privos/install/privos_install_text.py
+branding/ui/start.py                  usr/lib/privos/ui/start.py
+branding/update/privos-update         usr/sbin/privos-update
+branding/shell/Updates.qml            usr/share/privos/shell/Updates.qml
+branding/shell/I18n.qml               usr/share/privos/shell/I18n.qml

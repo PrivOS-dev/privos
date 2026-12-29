@@ -297,6 +297,7 @@ def main(argv):
         print(t('abort'))
         return 1
     print('\n' + t('working'))
+    I.S.hold()
     proc = subprocess.Popen([BACKEND, 'apply', '-'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     proc.stdin.write(json.dumps(plan))
     proc.stdin.close()
@@ -325,7 +326,7 @@ def main(argv):
     for line in boot_lines(boot):
         print('\n' + line)
     if yes(ask(t('reboot'))):
-        subprocess.run(['systemctl', 'reboot'])
+        I.S.end('restart', installed=True)
     return 0
 
 

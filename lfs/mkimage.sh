@@ -11,6 +11,7 @@
 #   UPDATE=NAME.update IMG=... ./mkimage.sh 8G  and the same system as an update file: what `privos-update` needs of it, packed (squashfs)
 # The same file boots in QEMU (SeaBIOS or OVMF), in VirtualBox/VMware/virt-manager, from a USB stick written with dd,
 # and on real PCs. The first boot grows partition 3 and its filesystem to the size of the disk (stage2/growfs.sh).
+# The same system as an ISO (it changes nothing on the medium): mkiso.sh
 set -euo pipefail
 cd "$(dirname "$0")"; HERE=$PWD; source config.env
 IMG=${IMG:-privos.img}; STAGE=${STAGE:-stage}; SIZE=${1:-8G}
@@ -41,7 +42,7 @@ root_sectors=$(sfdisk -J "$IMG" | python3 -I -c 'import json,sys; print(json.loa
 unshare --map-root-user --map-auto mke2fs -q -t ext4 -L "$LABEL" -d "$STAGE" \
   -E root_owner=0:0,offset=$((ROOT_START * SEC)) "$IMG" "$((root_sectors / 2))k"
 
-# --- boot loaders: built with the grub-mkimage of the rootfs (same version as the modules in /usr/lib/grub) ---
+# --- boot loaders ---
 mkdir -p "$LFS/tmp"
 # First-stage config of the UEFI loaders. It runs before GRUB's "normal" mode exists, so: simple commands only (no
 # comments, no if/while). It finds the PrivOS root partition by its label and points the prefix at it; normal mode then
@@ -51,13 +52,7 @@ search --no-floppy --label @LABEL@ --set=root
 set prefix=($root)/boot/grub
 EOT
 sed -i "s/@LABEL@/$LABEL/" "$LFS/tmp/early-efi.cfg"
-gm() {   # gm PLATFORM OUTPUT [more grub-mkimage args]  -> runs grub-mkimage in the rootfs
-  local plat=$1 out=$2; shift 2
-  unshare --map-root-user --map-auto --mount --pid --fork --kill-child bash -c '
-    exec chroot "$0" /usr/bin/env -i PATH=/usr/bin:/usr/sbin HOME=/root grub-mkimage -O "$1" -d "/usr/lib/grub/$1" -o "$2" "${@:3}"' \
-    "$LFS" "$plat" "/tmp/$out" "$@"
-}
-COMMON="part_gpt part_msdos ext2 fat normal linux boot configfile echo test search search_label search_fs_uuid gzio sleep reboot halt chain cat ls regexp all_video loadenv"
+source ./grub-image.sh                      # gm, COMMON
 gm i386-pc core.img -p '(,gpt3)/boot/grub' biosdisk $COMMON terminal serial
 gm x86_64-efi BOOTX64.EFI -c /tmp/early-efi.cfg -p /EFI/BOOT efi_gop efi_uga efifwsetup $COMMON
 gm i386-efi BOOTIA32.EFI -c /tmp/early-efi.cfg -p /EFI/BOOT efi_gop efi_uga efifwsetup $COMMON

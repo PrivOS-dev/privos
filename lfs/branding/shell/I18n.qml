@@ -714,6 +714,7 @@ Singleton {
         "The answer makes no sense to this version of PrivOS.": "Mit der Antwort kann diese Version von PrivOS nichts anfangen.",
         "Not enough room on the disk.": "Auf der Platte ist nicht genug Platz.",
         "Another update is running.": "Es läuft schon ein Update.",
+        "This PrivOS was started from the ISO, where nothing can be changed. Install it on a disk, or load the new ISO.": "Dieses PrivOS läuft von der ISO, da lässt sich nichts ändern. Installiere es auf einer Platte oder lade die neue ISO.",
         "This is the other version. Log in once more before you delete one of the two.": "Das hier ist die andere Version. Melde dich noch einmal an, bevor du eine der beiden löschst.",
         "Updates are only possible in the normal session.": "Updates gehen nur in der normalen Sitzung.",
         "Asking through Tor. This can take a minute ...": "Ich frage durch Tor. Das kann eine Minute dauern ...",

@@ -13,8 +13,11 @@
                                                          refuses when `check` or `image` (below) has findings. With IMAGE's update file
                                                          next to it (UPDATE=... of mkimage.sh) and a key: privos-VERSION-x86_64.update,
                                                          UPDATE (what it is, with the lines of --notes) and UPDATE.sig (asks for the passphrase;
-                                                         --sign-later: `sign` does that, for somebody who does not want to wait for all of this)
+                                                         --sign-later: `sign` does that, for somebody who does not want to wait for all of this).
+                                                         With IMAGE's ISO next to it (mkiso.sh): privos-VERSION-x86_64.iso
     python3 -I tools/release.py sign                     signs the UPDATE in ../dist/ (asks for the passphrase)
+    python3 -I tools/release.py iso ISO VERSION          puts an ISO into the release that lies in ../dist/ already: when PrivOS on it is, file by file, the one
+                                                         of the update file there, and nothing private is in the rest (dist does the same)
     python3 -I tools/release.py image IMAGE [--no-deep]  read-only scan of a disk image for the same private words and for the kernel
                                                          release of this PC (exit status 1: hits; labels and places are printed, never
                                                          the words). See "Scanning an image" below.
@@ -67,11 +70,11 @@ LFS_DIR = os.path.dirname(HERE)
 PROJ = os.path.dirname(LFS_DIR)
 
 TOP = ['README.md', 'README.de.md', 'LICENSE', 'docs', 'assets', 'site', '.github', '.gitignore']
-LFS = ['all.sh', 'build.sh', 'config.env', 'fetch.sh', 'mkimage.sh', 'run-recipe.sh', 'run-vm.sh', 'stage2.sh', 'stage3.sh',
-       'recipes', 'stage2', 'stage3', 'branding', 'tools']
+LFS = ['all.sh', 'build.sh', 'config.env', 'fetch.sh', 'grub-image.sh', 'mkimage.sh', 'mkiso.sh', 'run-recipe.sh', 'run-vm.sh', 'stage2.sh', 'stage3.sh',
+       'recipes', 'stage2', 'stage3', 'branding', 'iso', 'tools']
 SKIP_DIRS = {'__pycache__', '.git', '.mypy_cache'}
 SKIP_PATHS = {'site/public'}                  # what site/build.py makes; it is built from the files that are published, not published itself
-SKIP_SUFFIX = ('.pyc', '.log', '.img', '.part', '.swp', '~', '.orig', '.rej')
+SKIP_SUFFIX = ('.pyc', '.log', '.img', '.iso', '.part', '.swp', '~', '.orig', '.rej')
 BIG = 3 * 1024 * 1024            # a file this large in the source tree is a mistake until it is listed in BIG_OK
 BIG_OK = {'assets/logo/privos-original.png'}
 MAIL_OK = re.compile(r'@(example\.(com|org|net)|users\.noreply\.github\.com|noreply\.)|^noreply@|\.invalid$', re.I)
@@ -353,6 +356,54 @@ def differs(image, update):
         force_rmtree(scratch)
 
 
+def iso_findings(iso, update):
+    """what speaks against this ISO in the release that this update file belongs to -> [] or a few lines"""
+    print('comparing PrivOS on the ISO with the update file, and looking for private words in the rest of it ...', flush=True)
+    r = subprocess.run([sys.executable, '-I', '-B', os.path.join(HERE, 'isocheck.py'), iso, update], capture_output=True, text=True)
+    if r.returncode:
+        return [l.strip() for l in r.stdout.splitlines() if 'PROBLEM' in l] or ['isocheck.py: ' + (r.stdout + r.stderr).strip()[-300:]]
+    words, out = image_words(), []               # (the update file is the same system as the image, and that has been searched)
+    if not words:
+        return ['there is nothing to look for (no private words)']
+    d = tempfile.mkdtemp(prefix='.release-', dir=os.path.dirname(os.path.abspath(iso)))
+    try:
+        subprocess.run(['xorriso', '-osirrox', 'on', '-indev', iso, '-extract', '/privos/live.squashfs', d + '/live'], check=True, capture_output=True)
+        subprocess.run(['unsquashfs', '-q', '-n', '-no-xattrs', '-d', d + '/files', d + '/live'], check=True, capture_output=True)
+        for path in [iso] + sorted(os.path.join(dp, f) for dp, _, fn in os.walk(d + '/files') for f in fn):
+            sc, _ = raw_scan(path, words)
+            for label, n in sorted(sc.count.items()):
+                if n:
+                    out.append('%s: %d x %s, first in ...%s...' % (path.replace(d + '/files', 'live.squashfs: '), n, label, sc.first[label][0][1]))
+    finally:
+        force_rmtree(d)
+    return out
+
+
+def cmd_iso(iso, version):
+    out, base = os.path.join(PROJ, 'dist'), 'privos-%s-x86_64' % version
+    sums, target = os.path.join(out, 'SHA256SUMS'), os.path.join(out, base + '.iso')
+    lines = open(sums, encoding='utf-8').read().splitlines() if os.path.isfile(sums) else []
+    names = [l.split('  ', 1)[-1] for l in lines]
+    if not os.path.isfile(iso) or base + '.img.zst' not in names or base + '.update' not in names:
+        print('release: %s, or a release %s with its update file in %s, is not there' % (iso, version, out), file=sys.stderr)
+        return 2
+    if os.path.exists(target) or base + '.iso' in names:
+        print('release: this release has an ISO already', file=sys.stderr)
+        return 2
+    d = iso_findings(iso, os.path.join(out, base + '.update'))
+    if d:
+        print('release: the ISO cannot be a part of this release:\n  ' + '\n  '.join(d), file=sys.stderr)
+        return 1
+    subprocess.run(['cp', '--reflink=auto', iso, target + '.part'], check=True)
+    os.replace(target + '.part', target)
+    lines.insert(names.index(base + '.img.zst') + 1, '%s  %s' % (sha256(target), base + '.iso'))
+    with open(sums + '.new', 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+    os.replace(sums + '.new', sums)
+    print('%s (%.1f MB) is a part of the release now, and SHA256SUMS names it' % (target, os.path.getsize(target) / 1048576))
+    return 0
+
+
 def cmd_sign():
     out = os.path.join(PROJ, 'dist')
     if not os.path.isfile(os.path.join(out, 'UPDATE')):
@@ -395,6 +446,12 @@ def cmd_dist(image, version, level, with_sources, notes=(), sign=True):
     else:
         print('note: no update file in this release (%s): nobody can update to it with `privos-update get`' % ('there is no key: release.py key' if os.path.exists(update) else 'there is no ' + update))
         update = ''
+    iso = re.sub(r'\.img$', '', image) + '.iso'
+    if os.path.exists(iso) and update:
+        names.append(base + '.iso')
+    else:
+        print('note: no ISO in this release: there is no %s' % iso if update else 'note: no ISO in this release: it is compared with the update file')
+        iso = ''
     why = key_inside(update) if update else ''
     if why:
         print('release: ' + why, file=sys.stderr)
@@ -417,6 +474,11 @@ def cmd_dist(image, version, level, with_sources, notes=(), sign=True):
         if d:
             print('release: the update file is not the same system as the image:\n  ' + '\n  '.join(d), file=sys.stderr)
             return 1
+    if iso:
+        d = iso_findings(iso, update)
+        if d:
+            print('release: the ISO cannot be a part of this release:\n  ' + '\n  '.join(d), file=sys.stderr)
+            return 1
     sums = []
     print('hashing the image ...')
     sums.append((sha256(image), base + '.img'))
@@ -424,6 +486,9 @@ def cmd_dist(image, version, level, with_sources, notes=(), sign=True):
     subprocess.run(['zstd', '-T0', '-%d' % level, '--long=27', '-q', '-o', os.path.join(out, base + '.img.zst'), image], check=True)
     subprocess.run(['zstd', '-t', '-q', os.path.join(out, base + '.img.zst')], check=True)
     sums.append((sha256(os.path.join(out, base + '.img.zst')), base + '.img.zst'))
+    if iso:
+        subprocess.run(['cp', '--reflink=auto', iso, os.path.join(out, base + '.iso')], check=True)
+        sums.append((sha256(os.path.join(out, base + '.iso')), base + '.iso'))
     print('packing the build tree ...')
     tpath = os.path.join(out, names[1])
     tmp = tpath[:-len('.zst')]
@@ -924,6 +989,8 @@ def main(argv):
         return cmd_key(argv[1])
     if argv == ['sign']:
         return cmd_sign()
+    if argv[0] == 'iso' and len(argv) == 3 and re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._+-]*', argv[2]):
+        return cmd_iso(argv[1], argv[2])
     if argv[0] == 'dist' and len(argv) >= 3:
         level, notes = 19, []
         rest = argv[3:]

@@ -9,6 +9,10 @@ scenarios:  wipe-de          BIOS, German, whole disk, passwords typed on the Ge
             manual-uefi      UEFI, partitions made beforehand (sfdisk), "by hand": cfdisk hand-over, roles page, root + ESP
             stick-de         BIOS, German, encrypted: a USB stick that is plugged in on its page becomes the key, its files stay; the emergency code is read
                              off the screen, and it opens the disk when the stick is gone
+            pulled-uefi      only with the ISO as IMAGE: UEFI, English, started from a USB stick. The stick is pulled out before the restart, as the last page says;
+                             the computer has to restart all the same, and PrivOS has to come up from the disk
+
+IMAGE may be the ISO, too: it lies in a DVD drive then (except in pulled-uefi).
 
 Screens that can be compared exactly are compared pixel by pixel with the same scene rendered on the host from
 branding/ui; every step leaves a screenshot in OUTDIR/<scenario>/. IMAGE should be a throw-away dev image: the test works on
@@ -194,7 +198,7 @@ def install_through_screens(r, plan, fw, lang, uefi, manual=None):
     def stepno(name):
         return wiz.stepno(name)
 
-    if not r.page('welcome', render(ui_en, fb_en, start.Welcome(ui_en, installer=True)), tries=80):
+    if not r.page('welcome', render(ui_en, fb_en, start.Welcome(ui_en, b_key='welcome_iso' if r.iso else 'welcome_b', installer=True)), tries=80):
         return False
     r.key('i', wait=0.8)
     langs = [dict(value=c, label=n) for c, n in I.LANGS]
@@ -296,10 +300,13 @@ def done_page(ui, fb, uefi, stick=False):
 
 
 def scenario(image, outdir, name):
-    sc = {'wipe-de': dict(fw='bios', lang='de'), 'wipe-en-uefi': dict(fw='uefi', lang='en'), 'manual-uefi': dict(fw='uefi', lang='en', manual=True), 'stick-de': dict(fw='bios', lang='de', stick=True)}[name]
+    sc = {'wipe-de': dict(fw='bios', lang='de'), 'wipe-en-uefi': dict(fw='uefi', lang='en'), 'manual-uefi': dict(fw='uefi', lang='en', manual=True), 'stick-de': dict(fw='bios', lang='de', stick=True),
+          'pulled-uefi': dict(fw='uefi', lang='en', pulled=True)}[name]
     fw, lang, manual = sc['fw'], sc['lang'], sc.get('manual')
     r = Run(outdir, name)
-    live = os.path.join(os.path.dirname(image), 'iu-%s-live.img' % name)
+    r.iso = image.endswith('.iso')
+    r.pulled = r.iso and sc.get('pulled')
+    live = os.path.join(os.path.dirname(image), 'iu-%s-live.%s' % (name, 'iso' if r.iso else 'img'))
     tgt = os.path.join(os.path.dirname(image), 'iu-%s-target.img' % name)
     plan = dict(layout='manual' if manual else 'wipe', hostname=name.replace('-', ''), language=lang,
                 keymap='de-latin1' if lang == 'de' else 'us', kb_layout='de' if lang == 'de' else 'us', kb_variant='',
@@ -317,7 +324,7 @@ def scenario(image, outdir, name):
             # a GPT disk with an ESP and a root partition and some free space; the UI shows what it finds
             subprocess.run(['sfdisk', '-q', tgt], input='label: gpt\nstart=2048, size=512MiB, type=U\nstart=, size=9GiB, type=L\n', text=True, check=True)
             manual = dict(root_keys=['down'], esp_keys=[])      # the pick list: [partition 1 (ESP), partition 2] in disk order
-        vm = r.vm = VM(live, r.dir, mem='3G', cpus=2, direct=False, firmware=fw, bus='virtio', extra=[*IT.extra_drive(tgt, 't0', 'virtio', 'target0'), *usb])
+        vm = r.vm = VM(live, r.dir, mem='3G', cpus=2, direct=False, firmware=fw, bus='usb' if r.pulled else 'virtio', extra=[*IT.extra_drive(tgt, 't0', 'virtio', 'target0'), *usb])
         vm.start()
         if not install_through_screens(r, plan, fw, lang, fw == 'uefi', manual):
             r.res['serial_tail'] = vm.clean()[-1200:]
@@ -330,8 +337,32 @@ def scenario(image, outdir, name):
         else:
             r.problem('cannot log in on the live system (serial)')
             live_info = {'homes': ''}
+        if r.pulled:                                            # the last page says: take the medium out, then restart
+            r.res['cached'] = box.sh('grep -E "^(MemFree|MemAvailable|Cached|Dirty)" /proc/meminfo | tr -s " " | tr "\\n" ";"')
+            vm.monitor('device_del medium', 2)
+            time.sleep(5)
+        t0 = time.time()
+        vm.buf = ''
         r.key('ret', wait=1.0)                                  # the done page: restart now
-        r.res['restart'] = bool(vm.expect(r'reboot: Restarting system|Restarting', 60))
+        r.res['restart'] = bool(vm.expect(r'reboot: Restarting system', 90))
+        r.res['restart_s'] = round(time.time() - t0, 1)
+        if not r.res['restart']:
+            r.problem('the computer does not restart after the installation: ' + vm.clean()[-600:])
+            r.shot('no-restart')
+        elif r.pulled:                                          # ... and what comes then, with nobody touching anything: the new PrivOS, from the disk
+            vm.monitor('stop', 0.2)
+            subprocess.run(['cp', '--reflink=auto', tgt, tgt + '.first'], check=True)        # (as the installer has left it: the checks below want to see its first start)
+            vm.buf = ''
+            t0 = time.time()
+            vm.monitor('cont')
+            r.res['comes_back'] = bool(vm.expect(re.escape(plan['hostname']) + r' login:', 180))
+            r.res['comes_back_s'] = round(time.time() - t0, 1)
+            if not r.res['comes_back']:
+                r.problem('after the restart the installed PrivOS does not start by itself: ' + vm.clean()[-600:])
+            time.sleep(6)
+            r.shot('comes-back')
+            vm.close()
+            os.replace(tgt + '.first', tgt)
         vm.close()
         vm = r.vm = None
         # boot only the installed disk

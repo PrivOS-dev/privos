@@ -25,11 +25,14 @@ class VM:
         firmware: 'bios' (SeaBIOS), 'uefi' (OVMF) or 'secure' (OVMF that knows Secure Boot; without keys it is in setup mode); only for direct=False.
         tpm: a folder with the state of a TPM 2.0 chip that the VM gets (swtpm on this computer, or SWTPM=its path; an empty folder is a new chip).
         vars_file: UEFI only: keep the variables (boot entries) in this file between VM runs (made from the template if missing); default = a fresh copy in outdir.
-        bus: how the disk is attached: 'virtio' | 'nvme' | 'ahci' | 'usb' (xHCI stick) | 'scsi' (virtio-scsi) | 'sata'= ahci.
+        bus: how the disk is attached: 'virtio' | 'nvme' | 'ahci' | 'usb' (xHCI stick) | 'scsi' (virtio-scsi) | 'sata'= ahci | 'cd': a DVD drive, for the ISO
+        (an image whose name ends in .iso goes into one by itself, so every test can be run with the ISO, too).
         bootindex: False = no `bootindex=0` on the disk. With it QEMU hands OVMF a boot order that makes OVMF drop boot entries it cannot
         match to a device (the installer's "PrivOS" entry among them): leave it False when the disk is the only one and the NVRAM entries are the test.
         extra: weitere QEMU-Argumente, z.B. ['-device', 'virtio-tablet-pci'] fuer eine Maus mit absoluten Koordinaten (click())."""
         self.outdir = outdir; os.makedirs(outdir, exist_ok=True)
+        if image.endswith('.iso') and bus == 'virtio':
+            bus, direct = 'cd', False
         self.mon_path = os.path.join(outdir, 'mon.sock')
         if len(os.path.abspath(self.mon_path).encode()) > 100:            # the path of a socket may have at most 107 bytes
             self.mon_path = os.path.join(tempfile.mkdtemp(prefix='privos-vm-'), 'mon.sock')
@@ -69,7 +72,8 @@ class VM:
                 'ahci': ['-drive', 'file=%s,if=none,id=d0,format=raw' % image, '-device', 'ich9-ahci,id=ahci',
                          '-device', 'ide-hd,drive=d0,bus=ahci.0' + bi],
                 'usb': ['-drive', 'file=%s,if=none,id=d0,format=raw' % image, '-device', 'qemu-xhci,id=xhci',
-                        '-device', 'usb-storage,drive=d0,bus=xhci.0' + bi],
+                        '-device', 'usb-storage,drive=d0,bus=xhci.0,id=medium' + bi],        # (monitor('device_del medium') pulls the stick out)
+                'cd': ['-drive', 'file=%s,if=none,id=d0,format=raw,media=cdrom,readonly=on' % image, '-device', 'ide-cd,drive=d0' + bi],
                 'scsi': ['-drive', 'file=%s,if=none,id=d0,format=raw' % image, '-device', 'virtio-scsi-pci,id=scsi0',
                          '-device', 'scsi-hd,drive=d0,bus=scsi0.0' + bi]}
         disk['sata'] = disk['ahci']

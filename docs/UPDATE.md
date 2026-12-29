@@ -35,6 +35,7 @@ The version before it stays on the disk, and so does the one that came with Priv
 - The trial shows that a version starts and that the settings hold. It cannot show that it is good.
 - Each version of the browser takes about 415 MB. At most two are kept besides the one of the image.
 - There is no looking in a *Private* session, and none in the first hour of a PrivOS that was started from the installation medium.
+- PrivOS itself is not updated while it runs from the ISO, because nothing would be kept: load the new ISO.
 
 In a terminal, as root, `/usr/lib/privos/zenup now` looks for a new browser at once, and `privos-flatpak auto --now` (as yourself) for new apps.
 
@@ -54,7 +55,7 @@ This is for a computer without a network, for an image that you built yourself, 
 
     privos-update install /home/user/Downloads/privos-NEW-x86_64.update
 
-**From a stick or a second disk** with the new image on it. Start PrivOS as usual, and only then plug it in. `lsblk` shows its name, for example `/dev/sdb`. Nothing on it is changed.
+**From a stick or a second disk** with the new disk image on it (not the ISO). Start PrivOS as usual, and only then plug it in. `lsblk` shows its name, for example `/dev/sdb`. Nothing on it is changed.
 
     privos-update install /dev/sdb --unchecked
 

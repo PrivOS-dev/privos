@@ -815,7 +815,7 @@ def png(w=64, h=64, rgb=(0x8a, 0x8a, 0x94)):
 
 
 def extra_drive(img, ident, serial):
-    """A read-only second virtio disk (the payload tar, /dev/vdb in the VM)."""
+    """A read-only second virtio disk (the payload tar, /dev/disk/by-id/virtio-SERIAL in the VM)."""
     return ['-drive', 'file=%s,if=none,id=%s,format=raw,readonly=on' % (img, ident), '-device', 'virtio-blk-pci,drive=%s,serial=%s' % (ident, serial)]
 
 
@@ -890,7 +890,7 @@ def main():
             extra=extra_drive(tarp, 'pl', 'payload'))
     try:
         print('boot:', vm.boot(), flush=True); print('login:', vm.login_root(PW), flush=True)
-        vm.run('mkdir -p /root && tar -xf /dev/vdb -C /root && ls /root/p | tr "\\n" " "', 60)
+        vm.run('mkdir -p /root && tar -xf /dev/disk/by-id/virtio-payload -C /root && ls /root/p | tr "\\n" " "', 60)
         if HELPER:
             print('helper overlay:', vm.run('cp /root/helper/*.py /usr/lib/privos/flatpak/privos_flatpak/ && echo helper-overlay-done', 30).strip()[-40:], flush=True)
         for ph in PHASES:

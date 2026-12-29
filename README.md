@@ -50,20 +50,27 @@ A private Linux for your Tor work, built completely from scratch ([Linux From Sc
 | Browser | **Zen Browser** (a Firefox-based browser, the Zen project's own build) with strict settings, all of it through Tor. It is **not Tor Browser**. See *Web browser*. |
 | App boxes | `privos-box` runs a program, or a launcher entry, so that it can only reach what its profile allows (kernel-enforced with Landlock; not a virtual machine). See *Boxing a program*. |
 | Apps | **Flatpak** apps from Flathub with an own manager, the **Apps** window (`Super+A`): search, what an app may do in plain words (sorted worst first), size before installing, a download queue with pause and resume. An app gets a file when you choose it, and links open in the browser. It can show your screen or a window to others, with sound: PrivOS asks first, and a red sign stays in the bar as long as somebody watches. Third-party software in a sandbox that is not a virtual machine; its network traffic goes through Tor (or, app by app, through the VPN). See [docs/FLATPAK.md](docs/FLATPAK.md). |
-| Tools | vim, nano, tmux, htop, fastfetch, git, ssh (client and server), gpg, curl, wget, jq, bsdtar/unzip, strace, wl-clipboard, grim + slurp (screenshots); gcc, make, cmake, python, perl; `privos-hwinfo` (a hardware report that is safe to share) and `privos-flash` (writes the image to a USB stick). |
+| Tools | vim, nano, tmux, htop, fastfetch, git, ssh (client and server), gpg, curl, wget, jq, bsdtar/unzip, strace, wl-clipboard, grim + slurp (screenshots); gcc, make, cmake, python, perl; `privos-hwinfo` (a hardware report that is safe to share) and `privos-flash` (writes the ISO or the image to a USB stick). |
 | Language | **English by default**, German selectable per account (`privos-lang`). US keyboard (others in Settings and in the installer). |
 | Accounts | `root` and `user`, both **without a password** in the image: the first-start setup (or the installer) makes you choose them. Nothing is ever set for you. `guest` belongs to the Private session (locked, no password, no way in except the start screen). |
-| Size | Image: 5 GiB disk (it grows to the size of your disk at the first start), about 2.9 GiB of files, 524 MiB of them firmware. RAM: about 330 MB in the text console, about 440 MB with the desktop (see *Good to know*). |
+| Size | ISO: 1.1 GB. Image: 5 GiB disk (it grows to the size of your disk at the first start), about 2.9 GiB of files, 524 MiB of them firmware. RAM: about 330 MB in the text console, about 440 MB with the desktop (see *Good to know*). |
 
 ## Start it
 
 ### On a real computer
 
-Get the image from the **[download page](https://privos-dev.github.io/privos/#download)**, write it to a USB stick (8 GB or more) and start the computer from it. PrivOS runs from the stick, or installs itself to a disk with the *Install* card. **[docs/INSTALL.md](docs/INSTALL.md)** has everything: writing the stick on Linux (`privos-flash`), Windows (Rufus in DD mode) and macOS, the boot menu, Secure Boot (off for the stick; the installed system can use it with keys of its own), installing next to Windows, disk encryption, and what to do when the screen stays black (*safe graphics* in the boot menu). **[docs/HARDWARE.md](docs/HARDWARE.md)** says which hardware is covered and what is not.
+Get the ISO from the **[download page](https://privos-dev.github.io/privos/#download)**, write it to a USB stick (2 GB or more) and start the computer from it. PrivOS runs without being installed and keeps nothing, or installs itself to a disk with the *Install* card. For a stick that keeps everything you do there is the **disk image** (8 GB or more). **[docs/INSTALL.md](docs/INSTALL.md)** has everything: writing the stick on Linux (`privos-flash`), Windows (Rufus in DD mode) and macOS, the boot menu, Secure Boot (off for the stick; the installed system can use it with keys of its own), installing next to Windows, disk encryption, and what to do when the screen stays black (*safe graphics* in the boot menu). **[docs/HARDWARE.md](docs/HARDWARE.md)** says which hardware is covered and what is not.
 
 ### In a virtual machine
 
-The image is a raw disk with a GPT and starts with BIOS **and** UEFI firmware. **Keep your own copy** and run that, because every rebuild of an image replaces the file (and everything you did inside it). Give the copy a new name: a disk you already use (an older PrivOS with your files in it) is overwritten by a copy with the same name.
+**The ISO** is the quickest way: put it into the DVD drive of a machine for a 64-bit Linux with 3 GB of RAM. The empty disk is for the installer.
+
+```bash
+truncate -s 20G privos-disk.img
+qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 3G -cdrom privos-0.1.0-x86_64.iso -drive file=privos-disk.img,format=raw,if=virtio -vga std -nic user
+```
+
+**The disk image** is a raw disk with a GPT and starts with BIOS **and** UEFI firmware. **Keep your own copy** and run that, because every rebuild of an image replaces the file (and everything you did inside it). Give the copy a new name: a disk you already use (an older PrivOS with your files in it) is overwritten by a copy with the same name.
 
 ```bash
 zstd -d privos-0.1.0-x86_64.img.zst -o ~/vm/privos-0.1.0.img                      # a release comes as privos-VERSION-x86_64.img.zst
@@ -89,7 +96,7 @@ IMG=~/vm/privos-0.1.0.img ./run-vm.sh                      # kernel booted direc
 
 ### First start
 
-The VM shows the loading screen (logo and a moving bar). Because `root` and `user` have no password yet, the setup follows: **Enter** on the welcome page, then a password for `root`, then one for `user` (each twice, with a strength meter; at least 6 characters). Then the start screen appears. On an installation medium the welcome page also offers **I**: install PrivOS to a disk first (see [docs/INSTALL.md](docs/INSTALL.md)).
+The VM shows the loading screen (logo and a moving bar). Because `root` and `user` have no password yet, the setup follows: **Enter** on the welcome page, then a password for `root`, then one for `user` (each twice, with a strength meter; at least 6 characters). Then the start screen appears. The ISO asks for the passwords at every start, because it keeps nothing. On an installation medium the welcome page also offers **I**: install PrivOS to a disk first (see [docs/INSTALL.md](docs/INSTALL.md)).
 
 ### The start screen
 
@@ -417,6 +424,7 @@ python3 -I tools/pick-firmware.py rootfs --tarball ... --intel-microcode ... --r
 ./stage2.sh config                                        # PrivOS configuration: users, network modes, i18n, hardening, session, shell, start screen, installer, ...
 ./stage2.sh stage                                         # image tree without build leftovers
 IMG=privos-new.img STAGE=stage ./mkimage.sh 5G            # bootable image (BIOS + UEFI) under a NEW name
+./mkiso.sh privos-new.iso                                 # the same system as an ISO
 ```
 
 `./stage2.sh config && ./stage2.sh stage && IMG=... STAGE=stage ./mkimage.sh 5G` (about a minute and a half) is all you need after changing something in `lfs/branding/` (shell, Hyprland config, scripts, translations in `branding/i18n/de.po`) or `lfs/stage2/`. `mkimage.sh` refuses to overwrite a file: a disk image that a virtual machine has open is destroyed by being rebuilt in place.
@@ -427,6 +435,7 @@ Tests run in QEMU without a window (`lfs/tools/`); **run them on a disposable co
 |---|---|
 | `testall.py` | runs all of the tests below in one go (the host tests first, then the VM tests two at a time, each on its own copy of the image) and prints one table: `python3 -I tools/testall.py IMAGE OUTDIR` |
 | `boottest.py` | boots the image like a PC: BIOS and UEFI, virtio / NVMe / SATA / USB / SCSI disks, direct kernel boot, the first-start growth of the disk, the safe-graphics entry |
+| `isotest.py`, `isocheck.py` | the ISO: starts from a DVD and from sticks with BIOS and UEFI, its menu, a damaged medium, a missing one, too little memory, the desktop; nothing is ever written to it; file by file the same PrivOS as in the image |
 | `installtest.py`, `installuitest.py` | the installer: every method (erase, free space, manual, with and without encryption) in BIOS and UEFI, then the installed system booted on its own; the installer screens with real key presses |
 | `placestest.py` | on the host, no VM: where the screens stand when some are unplugged, asleep, switched off or arranged by hand (the rules the shell gives Hyprland), and 4000 random desks |
 | `uianimtest.py` | on the host, no VM: the movements of the start screen (logo fade, cards coming in, highlight glide), and that they are off with `privos.noanim` or on a slow screen |

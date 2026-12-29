@@ -112,15 +112,15 @@ comes from the repository that the workflow runs in, so it works under any name.
 
 ### For every release
 
-Build the image together with its update file (`cd lfs && IMG=privos-new.img UPDATE=privos-new.update STAGE=stage ./mkimage.sh 5G`), and write what is new into a text file,
+Build the image together with its update file and the ISO (`cd lfs && IMG=privos-new.img UPDATE=privos-new.update STAGE=stage ./mkimage.sh 5G && ./mkiso.sh privos-new.iso`), and write what is new into a text file,
 one line for each thing: people read these lines in Settings before they download.
 
 ```bash
-python3 -I lfs/tools/release.py dist lfs/privos-new.img 0.1.0 --notes notes.txt --sign-later     # makes dist/: image, update, UPDATE, build tree, sources/, SHA256SUMS (takes a while)
+python3 -I lfs/tools/release.py dist lfs/privos-new.img 0.1.0 --notes notes.txt --sign-later     # makes dist/: image, ISO, update, UPDATE, build tree, sources/, SHA256SUMS (takes a while)
 python3 -I lfs/tools/release.py sign                                       # UPDATE.sig: asks for the passphrase of the release key
 gpg --detach-sign --armor dist/SHA256SUMS                                  # optional: dist/SHA256SUMS.asc
 gh release create v0.1.0 --draft --title "PrivOS 0.1.0" --notes "First public release. Not run on real computers yet: read the project page first."
-gh release upload v0.1.0 dist/privos-0.1.0-x86_64.img.zst dist/privos-0.1.0-build-tree.tar.zst dist/SHA256SUMS dist/SHA256SUMS.asc
+gh release upload v0.1.0 dist/privos-0.1.0-x86_64.iso dist/privos-0.1.0-x86_64.img.zst dist/privos-0.1.0-build-tree.tar.zst dist/SHA256SUMS dist/SHA256SUMS.asc
 gh release upload v0.1.0 dist/privos-0.1.0-x86_64.update dist/UPDATE dist/UPDATE.sig
 gh release upload v0.1.0 dist/sources/*
 gh release edit v0.1.0 --draft=false
@@ -132,6 +132,10 @@ site: the workflow takes `SHA256SUMS` from the release and the sizes from its li
 `dist/SHA256SUMS.asc` when you did not sign. **Do not mark the release as a pre-release:** installed systems ask for the *latest* release, and GitHub leaves
 pre-releases out of that. The tag (`v0.1.0`)
 is made when you publish, on the last commit of the default branch: commit and push everything that went into the image before that.
+
+**An ISO for a release that is out already** (0.1.0 got its ISO that way): make it from the same tree with `STAGE=... ./mkiso.sh NAME.iso`. Then
+`python3 -I lfs/tools/release.py iso NAME.iso 0.1.0` compares every file of PrivOS on it with the update file of the release, puts it into `dist/` and adds its line to `SHA256SUMS`.
+Upload the ISO first and `SHA256SUMS` after it (`--clobber` replaces the old one), and start the workflow by hand. A signature of `SHA256SUMS` has to be made again.
 
 ### What the workflow does
 

@@ -1,0 +1,32 @@
+# The boot menu of the PrivOS ISO (mkiso.sh fills in @...@). Unlike the one of the disk image it is always shown: nothing can be remembered on the medium,
+# so whoever needs another entry has to choose it at every start.
+set timeout=8
+set timeout_style=menu
+set gfxpayload=auto
+set default=0
+
+# privos.gfxwatch=off: it would restart the computer when there is no picture, and for the next start only the disk image can be told to do without the driver
+set privos_args="privos.iso=@ID@ @ARGS@ privos.gfxwatch=off"
+set privos_initrd="/boot/ucode.img /boot/initramfs-privos.img /boot/live.img"
+
+menuentry "PrivOS @VERSION@: try it or install it" {
+    linux /boot/vmlinuz-privos $privos_args quiet
+    initrd $privos_initrd
+}
+menuentry "PrivOS (safe graphics: choose this when the screen stays black)" {
+    linux /boot/vmlinuz-privos $privos_args nomodeset
+    initrd $privos_initrd
+}
+menuentry "PrivOS (text mode, boot messages visible)" {
+    linux /boot/vmlinuz-privos $privos_args privos.start=text loglevel=6
+    initrd $privos_initrd
+}
+menuentry "Check this medium for damage, then start PrivOS" {
+    linux /boot/vmlinuz-privos $privos_args privos.check quiet
+    initrd $privos_initrd
+}
+if [ "$grub_platform" = efi ]; then
+    menuentry "UEFI firmware settings" {
+        fwsetup
+    }
+fi
