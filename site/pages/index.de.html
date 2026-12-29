@@ -93,6 +93,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 3G \
 <p>Nimm das Plattenabbild. PrivOS wohnt dann auf dem Stick, mit deinen Konten, Dateien, Apps und Einstellungen, und nutzt ihn ganz. Du brauchst 8 GB oder mehr; <strong>alles auf dem Stick wird gelöscht</strong>.</p>
 <pre class="cmd"><code>zstd -dc {{img_name}} | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
 <p class="muted">Unter Windows und macOS entpackst du die <code>.zst</code> zuerst (7-Zip 24 oder neuer kann das) und schreibst sie dann wie oben. In einer virtuellen Maschine ist das entpackte Abbild die Platte.</p>
+<p class="muted">Wenn du PrivOS von diesem Stick auf eine Platte installierst: Starte bei 0.1.0 erst neu und zieh den Stick danach ab. War er schon draußen, bleibt der Bildschirm schwarz. Die Installation ist dann in Ordnung: Halte den Einschaltknopf gedrückt, bis der Computer aus ist, und schalte ihn wieder ein. Die ISO hat diesen Fehler nicht.</p>
 </div>
 </div>
 <h3>Der erste Start</h3>

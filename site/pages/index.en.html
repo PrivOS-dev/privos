@@ -93,6 +93,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 3G \
 <p>Take the disk image. PrivOS then lives on the stick, with your accounts, files, apps and settings, and uses all of it. You need 8 GB or more; <strong>everything on the stick is erased</strong>.</p>
 <pre class="cmd"><code>zstd -dc {{img_name}} | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</code></pre>
 <p class="muted">On Windows and macOS unpack the <code>.zst</code> first (7-Zip 24 or newer can), then write it as above. In a virtual machine the unpacked image is the disk.</p>
+<p class="muted">If you install PrivOS from this stick on a disk: with 0.1.0 restart first and take the stick out afterwards. If it was out before, the screen stays black. The installation is fine then: hold the power button until the computer is off, and switch it on again. The ISO does not have this fault.</p>
 </div>
 </div>
 <h3>The first start</h3>

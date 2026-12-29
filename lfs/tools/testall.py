@@ -83,7 +83,7 @@ VM = [                 # the long ones first: with two lanes they fill the time 
     ('suspendtest', True, 40, ['suspendtest.py', '{img}', '{out}', '--uefi']),
     ('audiotest', True, 40, ['audiotest.py', '{img}', '{out}']),
     ('gpudrvtest', False, 60, ['gpudrvtest.py', '{img}', '{out}']),
-    ('installuitest', False, 60, ['installuitest.py', '{img}', '{out}', 'wipe-de', 'wipe-en-uefi', 'manual-uefi', 'stick-de']),
+    ('installuitest', False, 60, ['installuitest.py', '{img}', '{out}', 'wipe-de', 'wipe-en-uefi', 'manual-uefi', 'stick-de', 'pulled-uefi']),
     ('settingstest', True, 50, ['settingstest.py', '{img}', '{out}']),     # takes 20 to 30 minutes
     ('shelltest', True, 30, ['shelltest.py', '{img}', '{out}']),
     ('screenstest', True, 25, ['screenstest.py', '{img}', '{out}']),      # several monitors that come and go; needs the built kernel tree (screensmod.py)

@@ -9,7 +9,7 @@ scenarios:  wipe-de          BIOS, German, whole disk, passwords typed on the Ge
             manual-uefi      UEFI, partitions made beforehand (sfdisk), "by hand": cfdisk hand-over, roles page, root + ESP
             stick-de         BIOS, German, encrypted: a USB stick that is plugged in on its page becomes the key, its files stay; the emergency code is read
                              off the screen, and it opens the disk when the stick is gone
-            pulled-uefi      only with the ISO as IMAGE: UEFI, English, started from a USB stick. The stick is pulled out before the restart, as the last page says;
+            pulled-uefi      UEFI, English, started from a USB stick (the ISO or the disk image). The stick is pulled out before the restart, as the last page says;
                              the computer has to restart all the same, and PrivOS has to come up from the disk
 
 IMAGE may be the ISO, too: it lies in a DVD drive then (except in pulled-uefi).
@@ -305,7 +305,7 @@ def scenario(image, outdir, name):
     fw, lang, manual = sc['fw'], sc['lang'], sc.get('manual')
     r = Run(outdir, name)
     r.iso = image.endswith('.iso')
-    r.pulled = r.iso and sc.get('pulled')
+    r.pulled = sc.get('pulled')
     live = os.path.join(os.path.dirname(image), 'iu-%s-live.%s' % (name, 'iso' if r.iso else 'img'))
     tgt = os.path.join(os.path.dirname(image), 'iu-%s-target.img' % name)
     plan = dict(layout='manual' if manual else 'wipe', hostname=name.replace('-', ''), language=lang,

@@ -137,6 +137,10 @@ Choose **Install** on the start screen. The installer asks, one page at a time (
 
 It takes a few minutes. When it says *PrivOS is installed*, take the installation stick out and restart (a key stick stays in).
 
+**With the disk image 0.1.0 do it the other way round:** restart first, and take the stick out when the screen goes dark. If the stick was out before, the
+screen stays black and nothing happens any more. The installation is fine: hold the power button until the computer is off, and switch it on again. (The ISO
+does not have this fault.)
+
 From a text console the same questions are asked by `privos-install text`.
 
 ### Next to Windows
@@ -315,6 +319,7 @@ before you change it.
 | "Secure Boot violation", "Access Denied" | the stick is not signed: turn Secure Boot off in the firmware settings. On an installed PrivOS: *Secure Boot* above |
 | The start wants the emergency code although you have a passphrase | the chip of the computer does not open the disk any more: see *The chip of the computer* above |
 | Black screen after the logo | *PrivOS (safe graphics)* in the boot menu |
+| Black screen when you restart after the installation | that is the disk image 0.1.0 when its stick is out already. The installation is fine: hold the power button until the computer is off, and switch it on again |
 | No sound, no Wi-Fi, no touchpad | `privos-hwinfo` tells which driver took which device and which firmware is missing; see `HARDWARE.md` |
 | Forgot the passwords | Anyone who holds an unencrypted disk can reset them: boot the stick, open `Terminal`, mount the disk and run `chpasswd -R /mnt`. On an encrypted disk this needs the passphrase - that is what the encryption is for. |
 | Boot problem after the installation | choose *PrivOS (rescue shell)* in the boot menu (it asks for root's password); with an encrypted disk the passphrase comes first. If the initramfs cannot find the root disk it opens a shell of its own, where `exit` tries again. |

@@ -1269,7 +1269,10 @@ def phase_private():
         b.close()
     # the disk image after the VM is gone: the control name must be in it, the private name must not
     counts = scan_image(IMG, [MARK_PRIVATE.encode(), MARK_CONTROL.encode()])
-    check('control: the name visited in the Desktop session IS on the disk image (so the scan can see browser traces)', counts[MARK_CONTROL.encode()] > 0, counts[MARK_CONTROL.encode()])
+    if IMG.endswith('.iso'):                       # (nothing is written to an ISO, so there is nothing that could show that the scan works)
+        check('the name visited in the Desktop session is not on the ISO', counts[MARK_CONTROL.encode()] == 0, counts[MARK_CONTROL.encode()])
+    else:
+        check('control: the name visited in the Desktop session IS on the disk image (so the scan can see browser traces)', counts[MARK_CONTROL.encode()] > 0, counts[MARK_CONTROL.encode()])
     check('the name visited in the Private session is NOT anywhere on the disk image', counts[MARK_PRIVATE.encode()] == 0, counts[MARK_PRIVATE.encode()])
 
 
