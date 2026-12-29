@@ -16,13 +16,14 @@ use it from the stick. Nothing is changed on your computer until the last page o
 
 ## 1. Get the image and check it
 
-A release has these files (the names carry the version):
+The newest release is on the [download page](https://privos-dev.github.io/privos/#download). It has these files (the names carry the version); you need only the first one:
 
 | File | What |
 |---|---|
 | `privos-VERSION-x86_64.img.zst` | the disk image (BIOS and UEFI in one), packed with zstd (`zstd -d` unpacks it) |
 | `privos-VERSION-build-tree.tar.zst` | the build tree: the recipes, scripts and configuration the image was built from |
-| `sources/` | every source archive of what is in the image (see `THIRD-PARTY.md`) |
+| `privos-VERSION-x86_64.update`, `UPDATE`, `UPDATE.sig` | for a PrivOS that is installed already: *Settings > Updates* gets them by itself |
+| `sources/` | every source archive of what is in the image (see `THIRD-PARTY.md`); on GitHub they lie next to the other files, without a folder |
 | `SHA256SUMS` | the checksums of all the files of the release (`SHA256SUMS.asc`, when the release is signed) |
 
 Check the download (Linux, macOS, Windows with a unix shell):

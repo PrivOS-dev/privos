@@ -101,6 +101,15 @@ def source_version():
         return None
 
 
+def components():
+    """how many programs, libraries and sets of files are in the image itself: the rows of docs/THIRD-PARTY.md without those that only build or test it"""
+    rows = read(os.path.join(ROOT, 'docs', 'THIRD-PARTY.md')).partition('\n## What is in the image')[2].splitlines()
+    n = sum(l.startswith('| ') and not l.startswith('| Component ') and 'build only' not in l and 'tests only' not in l for l in rows)
+    if not n:
+        raise BuildError('docs/THIRD-PARTY.md has no list of what is in the image')
+    return n
+
+
 # ---------------------------------------------------------------- the release
 def document(src):
     """a document of the repository, without its pictures: those are for the page of the repository on a code host, the site shows them on its start page"""
@@ -171,8 +180,8 @@ def download_html(rel, lang, base, sources_url=None):
     rows.append('<tr><td>%s<span class="what">%s</span></td><td class="num"></td><td></td></tr>' % (link('SHA256SUMS'), t['dl_sums']))
     if rel['signed']:
         rows.append('<tr><td>%s<span class="what">%s</span></td><td class="num"></td><td></td></tr>' % (link('SHA256SUMS.asc'), t['dl_asc']))
-    return ('<div class="tablewrap"><table class="files"><thead><tr><th>%s</th><th class="num">%s</th><th>%s</th></tr></thead><tbody>\n%s\n</tbody></table></div>'
-            % (t['dl_file'], t['dl_size'], t['dl_sha'], '\n'.join(rows)))
+    return ('<div class="tablewrap"><table class="files"><thead><tr><th>%s</th><th class="num">%s</th><th>%s</th></tr></thead><tbody>\n%s\n</tbody></table></div>\n<p>%s</p>'
+            % (t['dl_file'], t['dl_size'], t['dl_sha'], '\n'.join(rows), t['dl_update']))
 
 
 def verify_html(rel, lang, fpr):
@@ -239,6 +248,7 @@ class Site:
             issues = T[lang]['faq_issues'] % esc(self.repo_url.rstrip('/') + '/issues')
         return {
             'version': esc(v),
+            'components': str(components()),
             'img_name': 'privos-%s-x86_64.img.zst' % v,
             'raw_name': 'privos-%s-x86_64.img' % v,
             'downloads': download_html(rel, lang, base, self.sources_url),
